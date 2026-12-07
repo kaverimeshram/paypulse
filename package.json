@@ -1,0 +1,16 @@
+{
+  "name": "paypulse-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PayPulse — Pay-per-token streaming micropayments for AI inference over MPP channels on Stellar Soroban",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "build": "npm run build:backend && npm run build:frontend",
+    "test:backend": "npm --prefix backend test",
+    "test:contract": "cargo test --manifest-path contracts/paypulse-channel/Cargo.toml",
+    "cli": "npm --prefix backend exec tsx ../cli/paypulse-cli.ts"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@paypulse/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One-command CLI for autonomous AI agents to open, stream, and settle PayPulse channels",
+  "scripts": {
+    "start": "tsx paypulse-cli.ts"
+  },
+  "dependencies": {
+    "tsx": "^4.19.3"
+  }
+}

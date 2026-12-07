@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #07090d;
+  --bg-surface: #0d1117;
+  --bg-elevated: #121822;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --accent-cyan: #22d3ee;
+  --accent-emerald: #10b981;
+  --accent-red: #ef4444;
+  --color-scrollbar-track: #0b0f16;
+  --color-scrollbar-thumb: #334155;
+  scrollbar-color: var(--color-scrollbar-thumb) var(--color-scrollbar-track);
+  accent-color: var(--accent-cyan);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--color-scrollbar-track);
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--color-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(34, 211, 238, 0.08), transparent),
+    radial-gradient(ellipse 60% 40% at 85% 15%, rgba(16, 185, 129, 0.05), transparent);
+  background-attachment: fixed;
+  min-height: 100dvh;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* High-contrast keyboard focus ring */
+:where(a:any-link, button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* Accessible native <progress> float bar */
+progress.float-bar {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  border-radius: 9999px;
+  inline-size: 100%;
+  block-size: 0.75rem;
+  background: rgba(30, 41, 59, 0.9);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  --progress-bar-fill: linear-gradient(90deg, #10b981 0%, #22d3ee 100%);
+}
+
+progress.float-bar[data-level='low'] {
+  --progress-bar-fill: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+}
+
+progress.float-bar[data-level='critical'] {
+  --progress-bar-fill: linear-gradient(90deg, #dc2626 0%, #ef4444 100%);
+}
+
+progress.float-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.float-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: 9999px;
+  transition: inline-size 160ms linear;
+}
+
+progress.float-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: 9999px;
+  transition: inline-size 160ms linear;
+}
+
+@keyframes pulse-cursor {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 0.55rem;
+  height: 1.15em;
+  vertical-align: -0.18em;
+  margin-left: 0.15rem;
+  background-color: #22d3ee;
+  border-radius: 2px;
+  animation: pulse-cursor 0.9s steps(2, start) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-cursor,
+  .animate-pulse,
+  .animate-ping {
+    animation: none !important;
+  }
+  progress.float-bar::-webkit-progress-value,
+  progress.float-bar::-moz-progress-bar {
+    transition: none;
+  }
+}
+
+@keyframes slide-in-voucher {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.voucher-enter {
+  animation: slide-in-voucher 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
