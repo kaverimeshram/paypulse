@@ -86,9 +86,10 @@ export class ChannelStore {
     buyerAddress?: string;
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
+    forceSandbox?: boolean;
   }): Promise<ChannelState> {
-    if (!isLiveTestnetConfigured()) {
-      return this.openChannel(input);
+    if (input.forceSandbox || !isLiveTestnetConfigured()) {
+      return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) });
     }
 
     const assetConfig = getAssetConfig(input.asset ?? 'USDC');
@@ -108,6 +109,7 @@ export class ChannelStore {
 
     const expiryOffset = Math.max(100, Math.floor(input.expiryOffsetLedgers ?? 1_000));
     const liveOpen = await submitOpenChannelTransaction({
+      assetSymbol: assetConfig.symbol,
       tokenAddress: assetConfig.sacAddress,
       depositStroops: depositStroopsBig,
       expiryOffsetLedgers: expiryOffset,
@@ -177,6 +179,7 @@ export class ChannelStore {
     buyerAddress?: string;
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
+    forceSandbox?: boolean;
   }): ChannelState {
     const assetConfig = getAssetConfig(input.asset ?? 'USDC');
     const depositAmount = Number(input.depositAmount ?? 0.05);
@@ -215,7 +218,7 @@ export class ChannelStore {
       tokenAddress: assetConfig.sacAddress,
       contractId: getContractId(),
       network: 'stellar-testnet',
-      mode: getStellarMode(),
+      mode: input.forceSandbox ? 'testnet-sandbox' : getStellarMode(),
       depositAmount: stroopsToUnits(depositStroopsBig),
       depositStroops: depositStroopsBig.toString(),
       spentAmount: 0,

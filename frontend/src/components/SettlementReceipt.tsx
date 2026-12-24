@@ -63,9 +63,9 @@ export function SettlementReceiptCard({
                 </span>
               )}
             </div>
-            <p className="text-xs font-medium text-emerald-300">
-              {receipt.settlementRatioLabel}
-            </p>
+            <div className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-200">
+              <span>{receipt.settlementRatioLabel}</span>
+            </div>
           </div>
         </div>
 
@@ -188,7 +188,7 @@ export function SettlementReceiptCard({
             rel="noopener noreferrer"
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25"
           >
-            <span>{isLive ? 'View on Stellar Expert' : 'Explorer URL (Sandbox)'}</span>
+            <span>{isLive ? 'Open in Stellar Expert' : 'Explorer URL (Sandbox)'}</span>
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>

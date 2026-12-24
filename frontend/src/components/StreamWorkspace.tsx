@@ -1,5 +1,6 @@
-import { Play, Sparkles, Square, Terminal, Timer, Zap } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
+import { AlertTriangle, Check, Copy, FlaskConical, Play, Sparkles, Square, Terminal, Timer, Zap } from 'lucide-react';
+import { Fragment, useState, type ReactNode } from 'react';
+import { truncateMiddle, type ApiErrorDetails } from '../api';
 import type { AssetSymbol, ChannelStatus } from '../types';
 
 const EXAMPLE_PROMPTS = [
@@ -36,8 +37,9 @@ interface StreamWorkspaceProps {
   canStart: boolean;
   canKill: boolean;
   realLlmEnabled: boolean;
-  error: string | null;
+  error: ApiErrorDetails | null;
   onStart: () => void;
+  onRetrySandbox: () => void;
   onKill: () => void;
 }
 
@@ -154,11 +156,23 @@ export function StreamWorkspace({
   realLlmEnabled,
   error,
   onStart,
+  onRetrySandbox,
   onKill,
 }: StreamWorkspaceProps) {
+  const [copiedBuyer, setCopiedBuyer] = useState(false);
   const badge = STATUS_BADGE[status];
   const tokensPerSec =
     elapsedSeconds > 0.15 ? (tokenCount / elapsedSeconds).toFixed(1) : '0.0';
+
+  const handleCopyBuyer = async (addr: string) => {
+    try {
+      await navigator.clipboard.writeText(addr);
+      setCopiedBuyer(true);
+      window.setTimeout(() => setCopiedBuyer(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted contexts.
+    }
+  };
 
   return (
     <section
@@ -293,9 +307,53 @@ export function StreamWorkspace({
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+          className={[
+            'flex flex-col gap-2.5 rounded-xl border px-3.5 py-3 text-xs sm:flex-row sm:items-start sm:justify-between',
+            error.canFallbackToSandbox
+              ? 'border-amber-500/45 bg-amber-500/10 text-amber-100'
+              : 'border-red-500/40 bg-red-500/10 text-red-200',
+          ].join(' ')}
         >
-          {error}
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                error.canFallbackToSandbox ? 'text-amber-300' : 'text-red-400'
+              }`}
+              aria-hidden="true"
+            />
+            <div className="space-y-1.5">
+              <p className="font-medium leading-relaxed">{error.message}</p>
+              {error.buyerAddress && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-200/90">
+                  <span>Buyer to fund ({error.asset ?? asset}):</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyBuyer(error.buyerAddress!)}
+                    className="font-mono-tabular inline-flex items-center gap-1 rounded border border-amber-400/35 bg-amber-950/50 px-1.5 py-0.5 text-[11px] text-amber-100 hover:border-amber-300/70"
+                  >
+                    <span>{truncateMiddle(error.buyerAddress, 8, 6)}</span>
+                    {copiedBuyer ? (
+                      <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {error.canFallbackToSandbox && (
+            <button
+              type="button"
+              disabled={isOpening || isStreaming}
+              onClick={onRetrySandbox}
+              className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition-colors hover:bg-cyan-500/25 disabled:opacity-50"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+              <span>Retry in Sandbox simulation</span>
+            </button>
+          )}
         </div>
       )}
 

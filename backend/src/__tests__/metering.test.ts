@@ -161,6 +161,15 @@ describe('Stellar Mode Detection & Sandbox Fallback', () => {
       process.env.PROVIDER_SECRET_KEY = providerKp.secret();
       process.env.BUYER_SECRET_KEY = buyerKp.secret();
       assert.equal(getStellarMode(), 'testnet-live');
+
+      // forceSandbox opens a sandbox channel cleanly even when live env vars are active.
+      const store = new ChannelStore();
+      const fallbackChannel = store.openChannel({
+        asset: 'USDC',
+        depositAmount: 0.05,
+        forceSandbox: true,
+      });
+      assert.equal(fallbackChannel.mode, 'testnet-sandbox');
     } finally {
       if (prevMode === undefined) delete process.env.STELLAR_MODE;
       else process.env.STELLAR_MODE = prevMode;

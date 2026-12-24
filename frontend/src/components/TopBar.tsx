@@ -1,4 +1,4 @@
-import { Check, Copy, Radio, ShieldCheck, Wallet } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileCode2, Radio, ShieldCheck, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { truncateMiddle } from '../api';
 import type { AssetSymbol, HealthInfo } from '../types';
@@ -47,6 +47,12 @@ export function TopBar({
   backendOnline,
 }: TopBarProps) {
   const [copied, setCopied] = useState(false);
+  const [copiedContract, setCopiedContract] = useState(false);
+
+  const contractId = health?.contractId ?? null;
+  const contractExplorerUrl = contractId
+    ? `https://stellar.expert/explorer/testnet/contract/${contractId}`
+    : null;
 
   const handleCopyWallet = async () => {
     if (!walletAddress) return;
@@ -54,6 +60,17 @@ export function TopBar({
       await navigator.clipboard.writeText(walletAddress);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
+
+  const handleCopyContract = async () => {
+    if (!contractId) return;
+    try {
+      await navigator.clipboard.writeText(contractId);
+      setCopiedContract(true);
+      window.setTimeout(() => setCopiedContract(false), 1800);
     } catch {
       // Clipboard may be unavailable in restricted contexts.
     }
@@ -114,6 +131,42 @@ export function TopBar({
                   : '• Sandbox'}
             </span>
           </div>
+
+          {contractId && contractExplorerUrl && (
+            <div className="hidden items-center overflow-hidden rounded-full border border-slate-700/80 bg-slate-900/90 text-[11px] text-slate-300 md:inline-flex">
+              <a
+                href={contractExplorerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`View Soroban contract ${contractId} on Stellar Expert Testnet`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 transition-colors hover:bg-slate-800 hover:text-cyan-200"
+              >
+                <FileCode2 className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+                <span className="font-mono-tabular">{truncateMiddle(contractId, 6, 4)}</span>
+                <ExternalLink className="h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyContract}
+                aria-label={
+                  copiedContract
+                    ? 'Contract ID copied'
+                    : `Copy contract ID ${contractId}`
+                }
+                title="Copy full Contract ID"
+                className="inline-flex items-center gap-1 border-l border-slate-700/80 px-2 py-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+              >
+                {copiedContract ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    <span className="text-[10px] font-medium text-emerald-300">Copied</span>
+                  </>
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Asset switcher + Wallet status */}

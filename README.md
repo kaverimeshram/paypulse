@@ -4,6 +4,18 @@
 
 Built for **Stellar Hacks: Full Orbit** (*Wild — Moonshot* track).
 
+## Live Deployment
+
+| Item | Details |
+| --- | --- |
+| **Network** | Stellar Testnet (Soroban) |
+| **Contract ID** | `CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5` |
+| **Stellar Expert** | [View Contract on Stellar Expert Testnet](https://stellar.expert/explorer/testnet/contract/CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5) |
+| **Supported Assets** | `USDC`, `EURC`, `USDT0` (Soroban Asset Contracts) |
+| **Quickstart** | `npm start` → open `http://localhost:8787` (single unified server) |
+| **Demo Script** | [DEMO_SCRIPT.md](./DEMO_SCRIPT.md) (90-second submission walkthrough) |
+| **Settlement Ratio** | **1 On-Chain Settlement vs. N Off-Chain Micro-Vouchers** |
+
 ---
 
 ## Architecture Overview

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ApiError,
   buildStreamUrl,
   fetchAssets,
   fetchHealth,
   openChannel,
   settleChannel,
   stopChannel,
+  type ApiErrorDetails,
 } from './api';
 import { MeteringPanel } from './components/MeteringPanel';
 import { SettlementReceiptCard } from './components/SettlementReceipt';
@@ -50,7 +52,7 @@ export function App() {
 
   const [isOpening, setIsOpening] = useState(false);
   const [isSettling, setIsSettling] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiErrorDetails | null>(null);
   const [announcement, setAnnouncement] = useState<string>('');
 
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -125,7 +127,7 @@ export function App() {
     }
   };
 
-  const handleStartStream = async () => {
+  const handleStartStream = async (forceSandbox = false) => {
     setError(null);
     setReceipt(null);
 
@@ -133,6 +135,7 @@ export function App() {
 
     try {
       if (
+        forceSandbox ||
         !activeChannel ||
         activeChannel.status === 'settled' ||
         activeChannel.status === 'timeout' ||
@@ -142,6 +145,7 @@ export function App() {
         activeChannel = await openChannel({
           asset: selectedAsset,
           depositAmount,
+          forceSandbox,
         });
         setChannel(activeChannel);
         setOutputText('');
@@ -152,7 +156,7 @@ export function App() {
         setVouchers([]);
         setIsOpening(false);
         setAnnouncement(
-          `Opened ${activeChannel.asset} payment channel with ${currencySign}${activeChannel.depositAmount.toFixed(4)} float.`,
+          `Opened ${activeChannel.asset} payment channel (${activeChannel.mode === 'testnet-live' ? 'Live Testnet' : 'Sandbox'}) with ${currencySign}${activeChannel.depositAmount.toFixed(4)} float.`,
         );
       }
 
@@ -234,12 +238,28 @@ export function App() {
         if (eventSourceRef.current !== es) return;
         closeEventSource();
         setStatus((prev) => (prev === 'streaming' ? 'frozen' : prev));
-        setError('Lost connection to the metering stream. Check that the backend is running.');
+        setError({
+          message: 'Lost connection to the metering stream. Check that the server is running.',
+        });
       });
     } catch (err) {
       setIsOpening(false);
       setStatus(channel ? channel.status : 'idle');
-      setError(err instanceof Error ? err.message : 'Unable to start stream.');
+      if (err instanceof ApiError) {
+        setError({
+          message: err.message,
+          code: err.code,
+          asset: err.asset,
+          buyerAddress: err.buyerAddress,
+          requiredAmount: err.requiredAmount,
+          availableAmount: err.availableAmount,
+          canFallbackToSandbox: err.canFallbackToSandbox,
+        });
+      } else {
+        setError({
+          message: err instanceof Error ? err.message : 'Unable to start stream.',
+        });
+      }
     }
   };
 
@@ -260,7 +280,9 @@ export function App() {
         `Circuit breaker engaged at ${result.channel.tokenCount} tokens. Voucher #${result.frozenVoucher?.nonce ?? 0} frozen.`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to stop channel.');
+      setError({
+        message: err instanceof Error ? err.message : 'Failed to stop channel.',
+      });
     }
   };
 
@@ -281,7 +303,9 @@ export function App() {
         `Channel settled. ${result.receipt.settlementRatioLabel}.`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Settlement failed.');
+      setError({
+        message: err instanceof Error ? err.message : 'Settlement failed.',
+      });
     } finally {
       setIsSettling(false);
     }
@@ -316,7 +340,7 @@ export function App() {
             className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
           >
             Backend metering proxy is not responding on <code>/api</code>. Start it with{' '}
-            <code className="font-mono-tabular">cd backend && npm run dev</code>.
+            <code className="font-mono-tabular">npm start</code>.
           </div>
         )}
 
@@ -340,7 +364,8 @@ export function App() {
             canKill={canKill}
             realLlmEnabled={Boolean(health?.realLlmEnabled)}
             error={error}
-            onStart={() => void handleStartStream()}
+            onStart={() => void handleStartStream(false)}
+            onRetrySandbox={() => void handleStartStream(true)}
             onKill={() => void handleKillStream()}
           />
 

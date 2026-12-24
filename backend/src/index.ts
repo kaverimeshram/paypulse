@@ -9,7 +9,12 @@ import { ASSET_SYMBOLS, ASSETS, VOUCHER_INTERVAL_TOKENS } from './assets.js';
 import { ChannelStore } from './channelStore.js';
 import { verifyVoucherSignature } from './crypto.js';
 import { streamCompletionTokens } from './demoLlm.js';
-import { getContractId, getLiveConfigDiagnostics, getStellarMode } from './stellar.js';
+import {
+  LiveChannelError,
+  getContractId,
+  getLiveConfigDiagnostics,
+  getStellarMode,
+} from './stellar.js';
 
 const app = express();
 const store = new ChannelStore();
@@ -77,6 +82,7 @@ const OpenChannelSchema = z.object({
   depositAmount: z.coerce.number().positive().max(1_000).default(0.05),
   buyerAddress: z.string().min(10).max(64).optional(),
   expiryOffsetLedgers: z.coerce.number().int().min(100).max(100_000).optional(),
+  forceSandbox: z.boolean().optional(),
 });
 
 app.post('/api/channel/open', async (req: Request, res: Response) => {
@@ -93,6 +99,18 @@ app.post('/api/channel/open', async (req: Request, res: Response) => {
     const channel = await store.openChannelAsync(parsed.data);
     res.status(201).json({ channel });
   } catch (err) {
+    if (err instanceof LiveChannelError) {
+      res.status(400).json({
+        error: err.message,
+        code: err.code,
+        asset: err.asset,
+        buyerAddress: err.buyerAddress,
+        requiredAmount: err.requiredAmount,
+        availableAmount: err.availableAmount,
+        canFallbackToSandbox: err.canFallbackToSandbox,
+      });
+      return;
+    }
     const message = err instanceof Error ? err.message : 'Failed to open channel';
     res.status(400).json({ error: message });
   }

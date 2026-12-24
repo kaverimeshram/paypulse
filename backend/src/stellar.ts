@@ -17,6 +17,40 @@ export const DEMO_CONTRACT_ID =
   'CCPAYPULSE777SOROBANMPPCHANNELTESTNETDEMO000000000000000';
 export const ESTIMATED_TX_FEE_USD = 0.00001; // ~100 stroops baseline Stellar inclusion fee
 
+export type LiveChannelErrorCode =
+  | 'MISSING_TRUSTLINE'
+  | 'INSUFFICIENT_BALANCE'
+  | 'SAME_PARTY'
+  | 'LIVE_OPEN_FAILED';
+
+export class LiveChannelError extends Error {
+  readonly code: LiveChannelErrorCode;
+  readonly asset: string;
+  readonly buyerAddress: string;
+  readonly requiredAmount: number;
+  readonly availableAmount?: number;
+  readonly canFallbackToSandbox: boolean;
+
+  constructor(params: {
+    code: LiveChannelErrorCode;
+    message: string;
+    asset: string;
+    buyerAddress: string;
+    requiredAmount: number;
+    availableAmount?: number;
+    canFallbackToSandbox?: boolean;
+  }) {
+    super(params.message);
+    this.name = 'LiveChannelError';
+    this.code = params.code;
+    this.asset = params.asset;
+    this.buyerAddress = params.buyerAddress;
+    this.requiredAmount = params.requiredAmount;
+    this.availableAmount = params.availableAmount;
+    this.canFallbackToSandbox = params.canFallbackToSandbox ?? true;
+  }
+}
+
 export function getStellarRpcUrl(): string {
   return process.env.STELLAR_RPC_URL?.trim() || 'https://soroban-testnet.stellar.org';
 }
@@ -223,12 +257,114 @@ async function invokeContractMethod(params: {
   return pollTransactionUntilSettled(params.server, sendResponse.hash);
 }
 
+async function checkBuyerSacBalance(params: {
+  server: rpc.Server;
+  tokenAddress: string;
+  buyerAddress: string;
+  assetSymbol: string;
+  depositStroops: bigint;
+}): Promise<void> {
+  const requiredAmount = Number(params.depositStroops) / 10_000_000;
+  try {
+    const account = await params.server.getAccount(params.buyerAddress);
+    const tokenContract = new Contract(params.tokenAddress);
+    const simTx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: getNetworkPassphrase(),
+    })
+      .addOperation(tokenContract.call('balance', new Address(params.buyerAddress).toScVal()))
+      .setTimeout(30)
+      .build();
+
+    const sim = await params.server.simulateTransaction(simTx);
+    if (rpc.Api.isSimulationError(sim)) {
+      const errText = sim.error ?? '';
+      if (/trustline|missing|not found|entry/i.test(errText)) {
+        throw new LiveChannelError({
+          code: 'MISSING_TRUSTLINE',
+          asset: params.assetSymbol,
+          buyerAddress: params.buyerAddress,
+          requiredAmount,
+          availableAmount: 0,
+          message: `Buyer account ${params.buyerAddress} is missing a Stellar Testnet ${params.assetSymbol} trustline. Add the trustline and fund at least ${requiredAmount.toFixed(4)} ${params.assetSymbol}, or retry in Sandbox simulation.`,
+        });
+      }
+      throw new LiveChannelError({
+        code: 'LIVE_OPEN_FAILED',
+        asset: params.assetSymbol,
+        buyerAddress: params.buyerAddress,
+        requiredAmount,
+        message: `Could not verify ${params.assetSymbol} balance for ${params.buyerAddress} on Stellar Testnet (${errText.slice(0, 140)}). You can retry in Sandbox simulation.`,
+      });
+    }
+
+    const retval = sim.result?.retval;
+    if (retval) {
+      const balanceBig = BigInt(scValToNative(retval) as bigint | number | string);
+      const availableAmount = Number(balanceBig) / 10_000_000;
+      if (balanceBig < params.depositStroops) {
+        const isZeroTrustline = balanceBig === 0n;
+        throw new LiveChannelError({
+          code: isZeroTrustline ? 'MISSING_TRUSTLINE' : 'INSUFFICIENT_BALANCE',
+          asset: params.assetSymbol,
+          buyerAddress: params.buyerAddress,
+          requiredAmount,
+          availableAmount,
+          message: isZeroTrustline
+            ? `Buyer account ${params.buyerAddress} has 0 ${params.assetSymbol} on Stellar Testnet (missing trustline or unfunded). Fund it with at least ${requiredAmount.toFixed(4)} ${params.assetSymbol}, or retry in Sandbox simulation.`
+            : `Insufficient ${params.assetSymbol} balance on ${params.buyerAddress}: available ${availableAmount.toFixed(6)} ${params.assetSymbol}, required ${requiredAmount.toFixed(6)} ${params.assetSymbol}. Fund the buyer account, lower the float, or retry in Sandbox simulation.`,
+        });
+      }
+    }
+  } catch (err) {
+    if (err instanceof LiveChannelError) throw err;
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new LiveChannelError({
+      code: 'LIVE_OPEN_FAILED',
+      asset: params.assetSymbol,
+      buyerAddress: params.buyerAddress,
+      requiredAmount,
+      message: `Unable to reach Stellar Testnet for ${params.assetSymbol} balance check (${raw.slice(0, 140)}). Check network access or retry in Sandbox simulation.`,
+    });
+  }
+}
+
+function classifyLiveOpenError(
+  err: unknown,
+  assetSymbol: string,
+  buyerAddress: string,
+  depositStroops: bigint,
+): LiveChannelError {
+  if (err instanceof LiveChannelError) return err;
+  const requiredAmount = Number(depositStroops) / 10_000_000;
+  const raw = err instanceof Error ? err.message : String(err);
+
+  if (/trustline|balance|insufficient|Error\(Contract,\s*#10\)|resulting balance/i.test(raw)) {
+    return new LiveChannelError({
+      code: /trustline/i.test(raw) ? 'MISSING_TRUSTLINE' : 'INSUFFICIENT_BALANCE',
+      asset: assetSymbol,
+      buyerAddress,
+      requiredAmount,
+      message: `Buyer account ${buyerAddress} lacks a funded Stellar Testnet ${assetSymbol} trustline/balance for ${requiredAmount.toFixed(4)} ${assetSymbol}. Fund the account or retry in Sandbox simulation.`,
+    });
+  }
+
+  return new LiveChannelError({
+    code: 'LIVE_OPEN_FAILED',
+    asset: assetSymbol,
+    buyerAddress,
+    requiredAmount,
+    message: `Live Testnet open_channel failed for ${assetSymbol} (${raw.slice(0, 180)}). Retry in Sandbox simulation to demo with real Ed25519 signatures.`,
+  });
+}
+
 /**
  * Opens a real PaymentChannel on Stellar Testnet via `open_channel_with_key`.
  * Automatically returns `null` when running in `testnet-sandbox` mode so callers
  * cleanly fall back to in-memory simulation.
  */
 export async function submitOpenChannelTransaction(params: {
+  assetSymbol: string;
   tokenAddress: string;
   depositStroops: bigint;
   expiryOffsetLedgers: number;
@@ -245,9 +381,14 @@ export async function submitOpenChannelTransaction(params: {
   const providerAddress = getConfiguredProviderPublicKey() ?? providerKeypair.publicKey();
 
   if (buyerAddress === providerAddress) {
-    throw new Error(
-      'BUYER_SECRET_KEY and PROVIDER_SECRET_KEY must represent different Stellar accounts (contract enforces buyer != provider).',
-    );
+    throw new LiveChannelError({
+      code: 'SAME_PARTY',
+      asset: params.assetSymbol,
+      buyerAddress,
+      requiredAmount: Number(params.depositStroops) / 10_000_000,
+      message:
+        'BUYER_SECRET_KEY and PROVIDER_SECRET_KEY must represent different Stellar accounts (contract enforces buyer != provider).',
+    });
   }
 
   if (params.buyerVoucherPubKeyRaw.length !== 32) {
@@ -257,44 +398,59 @@ export async function submitOpenChannelTransaction(params: {
   }
 
   const server = new rpc.Server(getStellarRpcUrl());
-  const latestLedger = await server.getLatestLedger();
-  const expiryLedger = latestLedger.sequence + Math.max(100, params.expiryOffsetLedgers);
 
-  const txResult = await invokeContractMethod({
+  // Pre-flight SEP-41 SAC trustline/balance check so judges get an actionable error
+  // instead of a raw Soroban host trap.
+  await checkBuyerSacBalance({
     server,
-    contractId,
-    method: 'open_channel_with_key',
-    signer: buyerKeypair,
-    args: [
-      new Address(buyerAddress).toScVal(),
-      new Address(providerAddress).toScVal(),
-      new Address(params.tokenAddress).toScVal(),
-      nativeToScVal(params.depositStroops, { type: 'i128' }),
-      nativeToScVal(expiryLedger, { type: 'u32' }),
-      nativeToScVal(params.buyerVoucherPubKeyRaw, { type: 'bytes' }),
-    ],
+    tokenAddress: params.tokenAddress,
+    buyerAddress,
+    assetSymbol: params.assetSymbol,
+    depositStroops: params.depositStroops,
   });
 
-  if (!txResult.returnValue) {
-    throw new Error(
-      `open_channel_with_key succeeded (${txResult.txHash}) but returned no channel_id value.`,
-    );
+  try {
+    const latestLedger = await server.getLatestLedger();
+    const expiryLedger = latestLedger.sequence + Math.max(100, params.expiryOffsetLedgers);
+
+    const txResult = await invokeContractMethod({
+      server,
+      contractId,
+      method: 'open_channel_with_key',
+      signer: buyerKeypair,
+      args: [
+        new Address(buyerAddress).toScVal(),
+        new Address(providerAddress).toScVal(),
+        new Address(params.tokenAddress).toScVal(),
+        nativeToScVal(params.depositStroops, { type: 'i128' }),
+        nativeToScVal(expiryLedger, { type: 'u32' }),
+        nativeToScVal(params.buyerVoucherPubKeyRaw, { type: 'bytes' }),
+      ],
+    });
+
+    if (!txResult.returnValue) {
+      throw new Error(
+        `open_channel_with_key succeeded (${txResult.txHash}) but returned no channel_id value.`,
+      );
+    }
+
+    const rawChannelId = scValToNative(txResult.returnValue) as bigint | number | string;
+    const onChainChannelId = BigInt(rawChannelId);
+
+    return {
+      onChainChannelId,
+      buyerAddress,
+      providerAddress,
+      contractId,
+      expiryLedger,
+      txHash: txResult.txHash,
+      explorerUrl: buildExplorerTxUrl(txResult.txHash),
+      ledgerSequence: txResult.ledger,
+      mode: 'testnet-live',
+    };
+  } catch (err) {
+    throw classifyLiveOpenError(err, params.assetSymbol, buyerAddress, params.depositStroops);
   }
-
-  const rawChannelId = scValToNative(txResult.returnValue) as bigint | number | string;
-  const onChainChannelId = BigInt(rawChannelId);
-
-  return {
-    onChainChannelId,
-    buyerAddress,
-    providerAddress,
-    contractId,
-    expiryLedger,
-    txHash: txResult.txHash,
-    explorerUrl: buildExplorerTxUrl(txResult.txHash),
-    ledgerSequence: txResult.ledger,
-    mode: 'testnet-live',
-  };
 }
 
 /**

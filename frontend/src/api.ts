@@ -26,18 +26,66 @@ export async function fetchAssets(): Promise<AssetMeta[]> {
   return data.assets;
 }
 
+export interface ApiErrorDetails {
+  message: string;
+  code?: string;
+  asset?: string;
+  buyerAddress?: string;
+  requiredAmount?: number;
+  availableAmount?: number;
+  canFallbackToSandbox?: boolean;
+}
+
+export class ApiError extends Error {
+  readonly code?: string;
+  readonly asset?: string;
+  readonly buyerAddress?: string;
+  readonly requiredAmount?: number;
+  readonly availableAmount?: number;
+  readonly canFallbackToSandbox: boolean;
+
+  constructor(details: ApiErrorDetails) {
+    super(details.message);
+    this.name = 'ApiError';
+    this.code = details.code;
+    this.asset = details.asset;
+    this.buyerAddress = details.buyerAddress;
+    this.requiredAmount = details.requiredAmount;
+    this.availableAmount = details.availableAmount;
+    this.canFallbackToSandbox = Boolean(details.canFallbackToSandbox);
+  }
+}
+
 export async function openChannel(params: {
   asset: AssetSymbol;
   depositAmount: number;
+  forceSandbox?: boolean;
 }): Promise<ChannelState> {
   const res = await fetch(apiUrl('/api/channel/open'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as { channel?: ChannelState; error?: string };
+  const data = (await res.json()) as {
+    channel?: ChannelState;
+    error?: string;
+    code?: string;
+    asset?: string;
+    buyerAddress?: string;
+    requiredAmount?: number;
+    availableAmount?: number;
+    canFallbackToSandbox?: boolean;
+  };
   if (!res.ok || !data.channel) {
-    throw new Error(data.error ?? `Failed to open channel (HTTP ${res.status})`);
+    throw new ApiError({
+      message: data.error ?? `Failed to open channel (HTTP ${res.status})`,
+      code: data.code,
+      asset: data.asset,
+      buyerAddress: data.buyerAddress,
+      requiredAmount: data.requiredAmount,
+      availableAmount: data.availableAmount,
+      canFallbackToSandbox: data.canFallbackToSandbox,
+    });
   }
   return data.channel;
 }
