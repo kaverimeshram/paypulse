@@ -340,12 +340,13 @@ app.post('/api/voucher/verify', (req: Request, res: Response) => {
   res.json({ verified });
 });
 
-// Serve built frontend static assets from ../frontend/dist on the same port.
+// Serve built frontend static assets from ../frontend/dist when running locally.
+// On Vercel, static assets are served by Vercel's CDN from frontend/dist.
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIST = path.resolve(currentDir, '../../frontend/dist');
 const hasFrontendBuild = fs.existsSync(path.join(FRONTEND_DIST, 'index.html'));
 
-if (hasFrontendBuild) {
+if (!process.env.VERCEL && hasFrontendBuild) {
   app.use(express.static(FRONTEND_DIST));
   app.get('*', (req: Request, res: Response, next) => {
     if (req.path.startsWith('/api')) {
@@ -360,18 +361,22 @@ app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
 
-app.listen(PORT, () => {
-  const diagnostics = getLiveConfigDiagnostics();
-  console.log(`\n⚡ PayPulse listening on http://localhost:${PORT}`);
-  console.log(`   UI      : ${hasFrontendBuild ? `Serving frontend/dist at http://localhost:${PORT}` : 'Not built yet (run npm run build:frontend)'}`);
-  console.log(`   API     : http://localhost:${PORT}/api/health`);
-  console.log(`   Network : Stellar Testnet (${getStellarMode()})`);
-  console.log(`   Contract: ${getContractId()}`);
-  if (diagnostics.liveRequested && diagnostics.missingOrInvalid.length > 0) {
-    console.log(
-      `   Notice  : STELLAR_MODE=live requested, falling back to testnet-sandbox (missing/invalid: ${diagnostics.missingOrInvalid.join(', ')})`,
-    );
-  }
-  console.log(`   Assets  : ${ASSET_SYMBOLS.join(', ')}`);
-  console.log(`   LLM Mode: ${process.env.OPENAI_API_KEY ? 'Real OpenAI-compatible hook' : 'Realistic Demo Stream (60-120ms/token, no API key required)'}\n`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    const diagnostics = getLiveConfigDiagnostics();
+    console.log(`\n⚡ PayPulse listening on http://localhost:${PORT}`);
+    console.log(`   UI      : ${hasFrontendBuild ? `Serving frontend/dist at http://localhost:${PORT}` : 'Not built yet (run npm run build:frontend)'}`);
+    console.log(`   API     : http://localhost:${PORT}/api/health`);
+    console.log(`   Network : Stellar Testnet (${getStellarMode()})`);
+    console.log(`   Contract: ${getContractId()}`);
+    if (diagnostics.liveRequested && diagnostics.missingOrInvalid.length > 0) {
+      console.log(
+        `   Notice  : STELLAR_MODE=live requested, falling back to testnet-sandbox (missing/invalid: ${diagnostics.missingOrInvalid.join(', ')})`,
+      );
+    }
+    console.log(`   Assets  : ${ASSET_SYMBOLS.join(', ')}`);
+    console.log(`   LLM Mode: ${process.env.OPENAI_API_KEY ? 'Real OpenAI-compatible hook' : 'Realistic Demo Stream (60-120ms/token, no API key required)'}\n`);
+  });
+}
+
+export default app;

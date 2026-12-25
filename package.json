@@ -2,6 +2,7 @@
   "name": "paypulse-monorepo",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "PayPulse — Pay-per-token streaming micropayments for AI inference over MPP channels on Stellar Soroban",
   "scripts": {
     "start": "npm --prefix frontend run build && npm --prefix backend run build && npm --prefix backend start",
