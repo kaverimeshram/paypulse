@@ -17,10 +17,13 @@ import {
   type Ed25519Keypair,
 } from './crypto.js';
 import {
-  CHANNEL_CONTRACT_ID,
   ESTIMATED_TX_FEE_USD,
+  getConfiguredProviderPublicKey,
+  getContractId,
   getSimulatedCurrentLedger,
   getStellarMode,
+  isLiveTestnetConfigured,
+  submitOpenChannelTransaction,
   submitSettlementTransaction,
 } from './stellar.js';
 import type {
@@ -60,16 +63,112 @@ export class ChannelStore {
       ? keypairFromSeedHex(providerSeed)
       : generateEd25519Keypair();
     this.providerAddress =
-      process.env.PROVIDER_ADDRESS ??
+      getConfiguredProviderPublicKey() ??
       ed25519PublicKeyToStellarAddress(this.providerKeypair.publicKeyRaw);
   }
 
   getProviderAddress(): string {
-    return this.providerAddress;
+    return getConfiguredProviderPublicKey() ?? this.providerAddress;
   }
 
   getNetworkIdHex(): string {
     return this.networkId.toString('hex');
+  }
+
+  /**
+   * Opens a channel in `testnet-live` mode (submitting `open_channel_with_key`
+   * to Soroban Testnet RPC) when configured, or falls back cleanly to
+   * `testnet-sandbox` mode when env vars are absent.
+   */
+  async openChannelAsync(input: {
+    asset?: string;
+    depositAmount?: number;
+    buyerAddress?: string;
+    buyerSeedHex?: string;
+    expiryOffsetLedgers?: number;
+  }): Promise<ChannelState> {
+    if (!isLiveTestnetConfigured()) {
+      return this.openChannel(input);
+    }
+
+    const assetConfig = getAssetConfig(input.asset ?? 'USDC');
+    const depositAmount = Number(input.depositAmount ?? 0.05);
+    if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
+      throw new Error('Deposit amount must be greater than zero.');
+    }
+
+    const depositStroopsBig = unitsToStroops(depositAmount);
+    if (depositStroopsBig <= 0n) {
+      throw new Error('Deposit amount is below 1 stroop precision.');
+    }
+
+    const buyerKeypair = input.buyerSeedHex
+      ? keypairFromSeedHex(input.buyerSeedHex)
+      : generateEd25519Keypair();
+
+    const expiryOffset = Math.max(100, Math.floor(input.expiryOffsetLedgers ?? 1_000));
+    const liveOpen = await submitOpenChannelTransaction({
+      tokenAddress: assetConfig.sacAddress,
+      depositStroops: depositStroopsBig,
+      expiryOffsetLedgers: expiryOffset,
+      buyerVoucherPubKeyRaw: buyerKeypair.publicKeyRaw,
+    });
+
+    if (!liveOpen) {
+      return this.openChannel(input);
+    }
+
+    const shortRand = crypto.randomBytes(4).toString('hex');
+    const channelId = `pp_${assetConfig.symbol.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
+
+    const state: ChannelState = {
+      channelId,
+      onChainChannelId: liveOpen.onChainChannelId.toString(),
+      asset: assetConfig.symbol as AssetSymbol,
+      buyerAddress: liveOpen.buyerAddress,
+      buyerPublicKeyHex: buyerKeypair.publicKeyHex,
+      providerAddress: liveOpen.providerAddress,
+      tokenAddress: assetConfig.sacAddress,
+      contractId: liveOpen.contractId,
+      network: 'stellar-testnet',
+      mode: 'testnet-live',
+      depositAmount: stroopsToUnits(depositStroopsBig),
+      depositStroops: depositStroopsBig.toString(),
+      spentAmount: 0,
+      spentStroops: '0',
+      remainingAmount: stroopsToUnits(depositStroopsBig),
+      remainingStroops: depositStroopsBig.toString(),
+      tokenCount: 0,
+      elapsedSeconds: 0,
+      pricePerToken: assetConfig.pricePerToken,
+      expiryLedger: liveOpen.expiryLedger,
+      status: 'open',
+      vouchers: [],
+      latestVoucher: null,
+      frozenAt: null,
+      settledAt: null,
+      openTxHash: liveOpen.txHash,
+      openExplorerUrl: liveOpen.explorerUrl,
+      txHash: null,
+      explorerUrl: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.channels.set(channelId, {
+      state,
+      buyerKeypair,
+      networkId: this.networkId,
+      onChainChannelIdBig: liveOpen.onChainChannelId,
+      depositStroopsBig,
+      spentStroopsBig: 0n,
+      lastVoucherTokenCount: 0,
+      nonce: 0,
+      streamStartedAtMs: null,
+      accumulatedElapsedMs: 0,
+      activeAbortController: null,
+    });
+
+    return this.cloneState(state);
   }
 
   openChannel(input: {
@@ -112,9 +211,9 @@ export class ChannelStore {
       asset: assetConfig.symbol as AssetSymbol,
       buyerAddress,
       buyerPublicKeyHex: buyerKeypair.publicKeyHex,
-      providerAddress: this.providerAddress,
+      providerAddress: this.getProviderAddress(),
       tokenAddress: assetConfig.sacAddress,
-      contractId: CHANNEL_CONTRACT_ID,
+      contractId: getContractId(),
       network: 'stellar-testnet',
       mode: getStellarMode(),
       depositAmount: stroopsToUnits(depositStroopsBig),

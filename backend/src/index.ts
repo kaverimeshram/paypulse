@@ -6,7 +6,7 @@ import { ASSET_SYMBOLS, ASSETS, VOUCHER_INTERVAL_TOKENS } from './assets.js';
 import { ChannelStore } from './channelStore.js';
 import { verifyVoucherSignature } from './crypto.js';
 import { streamCompletionTokens } from './demoLlm.js';
-import { CHANNEL_CONTRACT_ID, getStellarMode } from './stellar.js';
+import { getContractId, getLiveConfigDiagnostics, getStellarMode } from './stellar.js';
 
 const app = express();
 const store = new ChannelStore();
@@ -44,12 +44,14 @@ function sendSseEvent(res: Response, event: string, data: unknown): void {
 }
 
 app.get('/api/health', (_req: Request, res: Response) => {
+  const diagnostics = getLiveConfigDiagnostics();
   res.json({
     ok: true,
     service: 'paypulse-metering-proxy',
     network: 'stellar-testnet',
-    mode: getStellarMode(),
-    contractId: CHANNEL_CONTRACT_ID,
+    mode: diagnostics.mode,
+    liveConfigDiagnostics: diagnostics,
+    contractId: getContractId(),
     providerAddress: store.getProviderAddress(),
     networkIdHex: store.getNetworkIdHex(),
     voucherIntervalTokens: VOUCHER_INTERVAL_TOKENS,
@@ -74,7 +76,7 @@ const OpenChannelSchema = z.object({
   expiryOffsetLedgers: z.coerce.number().int().min(100).max(100_000).optional(),
 });
 
-app.post('/api/channel/open', (req: Request, res: Response) => {
+app.post('/api/channel/open', async (req: Request, res: Response) => {
   const parsed = OpenChannelSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -85,7 +87,7 @@ app.post('/api/channel/open', (req: Request, res: Response) => {
   }
 
   try {
-    const channel = store.openChannel(parsed.data);
+    const channel = await store.openChannelAsync(parsed.data);
     res.status(201).json({ channel });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to open channel';
@@ -318,9 +320,15 @@ app.post('/api/voucher/verify', (req: Request, res: Response) => {
 });
 
 app.listen(PORT, () => {
+  const diagnostics = getLiveConfigDiagnostics();
   console.log(`\n⚡ PayPulse Metering Proxy listening on http://localhost:${PORT}`);
   console.log(`   Network : Stellar Testnet (${getStellarMode()})`);
-  console.log(`   Contract: ${CHANNEL_CONTRACT_ID}`);
+  console.log(`   Contract: ${getContractId()}`);
+  if (diagnostics.liveRequested && diagnostics.missingOrInvalid.length > 0) {
+    console.log(
+      `   Notice  : STELLAR_MODE=live requested, falling back to testnet-sandbox (missing/invalid: ${diagnostics.missingOrInvalid.join(', ')})`,
+    );
+  }
   console.log(`   Assets  : ${ASSET_SYMBOLS.join(', ')}`);
   console.log(`   LLM Mode: ${process.env.OPENAI_API_KEY ? 'Real OpenAI-compatible hook' : 'Realistic Demo Stream (60-120ms/token, no API key required)'}\n`);
 });

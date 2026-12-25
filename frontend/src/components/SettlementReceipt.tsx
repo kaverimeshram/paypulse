@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  FlaskConical,
+  Radio,
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ export function SettlementReceiptCard({
   onNewChannel,
 }: SettlementReceiptCardProps) {
   const [copiedHash, setCopiedHash] = useState(false);
+  const isLive = receipt.mode === 'testnet-live';
 
   const handleCopyHash = async () => {
     try {
@@ -28,7 +31,7 @@ export function SettlementReceiptCard({
       setCopiedHash(true);
       window.setTimeout(() => setCopiedHash(false), 1800);
     } catch {
-      // Ignore clipboard failure.
+      // Ignore clipboard failure in restricted contexts.
     }
   };
 
@@ -44,9 +47,22 @@ export function SettlementReceiptCard({
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-white">
-              Channel Settled in One Atomic Transaction
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                Channel Settled in One Atomic Transaction
+              </h2>
+              {isLive ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-200">
+                  <Radio className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                  <span>Live Testnet</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                  <FlaskConical className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                  <span>Sandbox</span>
+                </span>
+              )}
+            </div>
             <p className="text-xs font-medium text-emerald-300">
               {receipt.settlementRatioLabel}
             </p>
@@ -128,11 +144,15 @@ export function SettlementReceiptCard({
           <span className="inline-flex items-center gap-1.5 text-slate-400">
             <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
             <span>Ledger #{receipt.ledgerSequence.toLocaleString()}</span>
-            {receipt.mode === 'testnet-sandbox' && (
-              <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400">
-                Sandbox Tx Hash
-              </span>
-            )}
+            <span
+              className={
+                isLive
+                  ? 'rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300'
+                  : 'rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200'
+              }
+            >
+              {isLive ? 'On-Chain Confirmed' : 'Sandbox Simulation'}
+            </span>
           </span>
         </div>
 
@@ -140,11 +160,23 @@ export function SettlementReceiptCard({
           <button
             type="button"
             onClick={handleCopyHash}
-            className="font-mono-tabular inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 hover:border-slate-500"
+            title="Click to copy full Stellar Testnet transaction hash"
+            aria-label={
+              copiedHash
+                ? 'Transaction hash copied to clipboard'
+                : `Copy Stellar Testnet transaction hash ${receipt.txHash}`
+            }
+            className="font-mono-tabular inline-flex min-h-[34px] cursor-pointer items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-white"
           >
+            <span className="text-[10px] font-sans font-medium uppercase tracking-wide text-slate-400">
+              Tx
+            </span>
             <span>{truncateMiddle(receipt.txHash, 10, 8)}</span>
             {copiedHash ? (
-              <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-emerald-300">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                Copied
+              </span>
             ) : (
               <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             )}
@@ -156,7 +188,7 @@ export function SettlementReceiptCard({
             rel="noopener noreferrer"
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25"
           >
-            <span>Stellar Testnet Explorer</span>
+            <span>{isLive ? 'View on Stellar Expert' : 'Explorer URL (Sandbox)'}</span>
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>

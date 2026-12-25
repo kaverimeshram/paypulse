@@ -57,6 +57,8 @@ export interface ChannelState {
   latestVoucher: SignedVoucher | null;
   frozenAt: string | null;
   settledAt: string | null;
+  openTxHash?: string | null;
+  openExplorerUrl?: string | null;
   txHash: string | null;
   explorerUrl: string | null;
   createdAt: string;

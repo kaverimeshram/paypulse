@@ -121,7 +121,7 @@
                   "u64": 1
                 },
                 {
-                  "bytes": "d1596e1656e43f642fac9efdff134ee4714a59718c0883ed0f4c8c1313e19ed0"
+                  "bytes": "6f2e9c3b41cece1e392d82583b595ab8cb0d5f730dd853533ac2c14433e84336"
                 }
               ]
             }
@@ -258,7 +258,7 @@
                         "symbol": "buyer_pubkey"
                       },
                       "val": {
-                        "bytes": "d1596e1656e43f642fac9efdff134ee4714a59718c0883ed0f4c8c1313e19ed0"
+                        "bytes": "6f2e9c3b41cece1e392d82583b595ab8cb0d5f730dd853533ac2c14433e84336"
                       }
                     },
                     {

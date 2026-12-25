@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Keypair } from '@stellar/stellar-sdk';
 import { ChannelStore } from '../channelStore.js';
 import {
   buildVoucherMessage,
@@ -9,6 +10,7 @@ import {
   verifyVoucherSignature,
 } from '../crypto.js';
 import { tokenizeText } from '../demoLlm.js';
+import { getLiveConfigDiagnostics, getStellarMode } from '../stellar.js';
 
 describe('PayPulse Ed25519 Voucher Protocol', () => {
   it('constructs the exact 75-byte canonical payload matching Soroban contract', () => {
@@ -126,5 +128,48 @@ describe('ChannelStore Metering & Settlement Lifecycle', () => {
     const tokens = tokenizeText('PayPulse streams AI tokens on Stellar.');
     assert.ok(tokens.length >= 5);
     assert.equal(tokens.join(''), 'PayPulse streams AI tokens on Stellar.');
+  });
+});
+
+describe('Stellar Mode Detection & Sandbox Fallback', () => {
+  it('defaults to testnet-sandbox and safely falls back when live keys are missing', () => {
+    const prevMode = process.env.STELLAR_MODE;
+    const prevContract = process.env.CONTRACT_ID;
+    const prevProvider = process.env.PROVIDER_SECRET_KEY;
+    const prevBuyer = process.env.BUYER_SECRET_KEY;
+
+    try {
+      delete process.env.STELLAR_MODE;
+      delete process.env.CONTRACT_ID;
+      delete process.env.PROVIDER_SECRET_KEY;
+      delete process.env.BUYER_SECRET_KEY;
+      assert.equal(getStellarMode(), 'testnet-sandbox');
+
+      process.env.STELLAR_MODE = 'live';
+      const diag = getLiveConfigDiagnostics();
+      assert.equal(diag.liveRequested, true);
+      assert.equal(diag.mode, 'testnet-sandbox');
+      assert.deepEqual(diag.missingOrInvalid, [
+        'CONTRACT_ID',
+        'PROVIDER_SECRET_KEY',
+        'BUYER_SECRET_KEY',
+      ]);
+
+      const providerKp = Keypair.random();
+      const buyerKp = Keypair.random();
+      process.env.CONTRACT_ID = 'C' + 'A'.repeat(55);
+      process.env.PROVIDER_SECRET_KEY = providerKp.secret();
+      process.env.BUYER_SECRET_KEY = buyerKp.secret();
+      assert.equal(getStellarMode(), 'testnet-live');
+    } finally {
+      if (prevMode === undefined) delete process.env.STELLAR_MODE;
+      else process.env.STELLAR_MODE = prevMode;
+      if (prevContract === undefined) delete process.env.CONTRACT_ID;
+      else process.env.CONTRACT_ID = prevContract;
+      if (prevProvider === undefined) delete process.env.PROVIDER_SECRET_KEY;
+      else process.env.PROVIDER_SECRET_KEY = prevProvider;
+      if (prevBuyer === undefined) delete process.env.BUYER_SECRET_KEY;
+      else process.env.BUYER_SECRET_KEY = prevBuyer;
+    }
   });
 });
