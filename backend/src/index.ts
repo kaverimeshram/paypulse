@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -319,9 +322,31 @@ app.post('/api/voucher/verify', (req: Request, res: Response) => {
   res.json({ verified });
 });
 
+// Serve built frontend static assets from ../frontend/dist on the same port.
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const FRONTEND_DIST = path.resolve(currentDir, '../../frontend/dist');
+const hasFrontendBuild = fs.existsSync(path.join(FRONTEND_DIST, 'index.html'));
+
+if (hasFrontendBuild) {
+  app.use(express.static(FRONTEND_DIST));
+  app.get('*', (req: Request, res: Response, next) => {
+    if (req.path.startsWith('/api')) {
+      next();
+      return;
+    }
+    res.sendFile(path.join(FRONTEND_DIST, 'index.html'));
+  });
+}
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
 app.listen(PORT, () => {
   const diagnostics = getLiveConfigDiagnostics();
-  console.log(`\n⚡ PayPulse Metering Proxy listening on http://localhost:${PORT}`);
+  console.log(`\n⚡ PayPulse listening on http://localhost:${PORT}`);
+  console.log(`   UI      : ${hasFrontendBuild ? `Serving frontend/dist at http://localhost:${PORT}` : 'Not built yet (run npm run build:frontend)'}`);
+  console.log(`   API     : http://localhost:${PORT}/api/health`);
   console.log(`   Network : Stellar Testnet (${getStellarMode()})`);
   console.log(`   Contract: ${getContractId()}`);
   if (diagnostics.liveRequested && diagnostics.missingOrInvalid.length > 0) {

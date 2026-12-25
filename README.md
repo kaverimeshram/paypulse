@@ -105,27 +105,28 @@ BUYER_SECRET_KEY=S...
 ```bash
 cd backend && npm install
 cd ../frontend && npm install
+cd ..
 ```
 
-### 2. Start the Backend Metering Proxy (`http://localhost:8787`)
+### 2. Start Everything in One Command (`http://localhost:8787`)
 
 ```bash
-cd backend
-npm run dev
+npm start
 ```
+
+This builds the React frontend (`frontend/dist`), compiles the backend (`backend/dist`), and starts a **single Express server** that serves both the PayPulse UI and all `/api/*` endpoints together at **`http://localhost:8787`**.
 
 *(If `backend/.env` has live keys + `CONTRACT_ID` + `STELLAR_MODE=live`, `POST /api/channel/open` and `POST /api/channel/settle` submit real Soroban Testnet RPC transactions and return confirmed transaction hashes. Otherwise it runs in `testnet-sandbox` mode with real Ed25519 signatures.)*
 
-### 3. Start the Frontend (`http://localhost:5173`)
+### Optional: Hot-Reload Dev Mode
 
-In a second terminal:
+If you want Vite HMR (`http://localhost:5173`) and `tsx watch` (`http://localhost:8787`) running together concurrently:
 
 ```bash
-cd frontend
 npm run dev
 ```
 
-### 4. Run the One-Command Agent CLI (Optional)
+### Optional: One-Command Agent CLI
 
 ```bash
 npx --prefix backend tsx cli/paypulse-cli.ts --asset USDC --deposit 0.05 --prompt "Explain Soroban MPP channels"
