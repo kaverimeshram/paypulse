@@ -1,20 +1,20 @@
-import { AlertTriangle, Check, Copy, FlaskConical, Play, Sparkles, Square, Terminal, Timer, Zap } from 'lucide-react';
+import { AlertTriangle, Check, Copy, FlaskConical, Play, Square, Terminal, Timer, Zap } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 import { truncateMiddle, type ApiErrorDetails } from '../api';
 import type { AssetSymbol, ChannelStatus } from '../types';
 
 const EXAMPLE_PROMPTS = [
   {
-    label: 'Stellar MPP Protocol',
-    text: 'Explain how PayPulse uses Stellar Soroban payment channels and Ed25519 micro-vouchers to stream AI inference.',
+    label: 'Voucher rules',
+    text: 'Explain how PayPulse signs an Ed25519 voucher after every five delivered tokens. Include the amount, nonce, and signature.',
   },
   {
-    label: 'Soroban Settlement Code',
-    text: 'Show the Rust Soroban close_cooperative implementation pattern for atomic provider payout and buyer refund.',
+    label: 'Settlement flow',
+    text: 'Trace a Soroban channel settlement. Show how the latest signed voucher pays the provider and returns unused funds to the buyer.',
   },
   {
-    label: 'Autonomous Agents',
-    text: 'Why do autonomous AI agents need pay-per-token micropayments over stablecoins instead of SaaS subscriptions?',
+    label: 'Agent budget',
+    text: 'Design an AI agent loop that sets a stablecoin budget, streams a response, and stops before the payment channel runs out.',
   },
 ];
 
@@ -177,15 +177,15 @@ export function StreamWorkspace({
   return (
     <section
       aria-label="AI inference prompt and streaming output"
-      className="flex flex-col gap-4 rounded-2xl border border-slate-800/90 bg-[#0D1117]/90 p-4 shadow-xl shadow-black/30 sm:p-5"
+      className="flex flex-col gap-5 rounded-xl border border-white/[0.09] bg-[#11161c] p-4 sm:p-5"
     >
       {/* Pane header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Terminal className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-white">Inference Stream</h2>
-          <span className="rounded-md border border-slate-700/70 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-400">
-            {realLlmEnabled ? 'Live LLM Hook' : 'Demo LLM • 60–120ms/tok'}
+          <Terminal className="h-4 w-4 text-teal-200" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-slate-100">Inference</h2>
+          <span className="rounded border border-white/10 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+            {realLlmEnabled ? 'Live model' : 'Demo model · 60 to 120 ms/token'}
           </span>
         </div>
 
@@ -210,9 +210,8 @@ export function StreamWorkspace({
                 type="button"
                 disabled={isStreaming}
                 onClick={() => onPromptChange(preset.text)}
-                className="inline-flex min-h-[24px] items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-50"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-white/10 bg-white/[0.025] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-teal-200/30 hover:text-teal-100 disabled:opacity-50"
               >
-                <Sparkles className="h-2.5 w-2.5 text-cyan-400" aria-hidden="true" />
                 <span>{preset.label}</span>
               </button>
             ))}
@@ -225,19 +224,19 @@ export function StreamWorkspace({
           value={prompt}
           disabled={isStreaming}
           onChange={(e) => onPromptChange(e.target.value)}
-          placeholder="Ask anything to stream tokens over your Stellar MPP payment channel..."
-          className="w-full resize-none rounded-xl border border-slate-700/80 bg-[#070A0F] px-3.5 py-2.5 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none disabled:opacity-65"
+          placeholder="Enter a prompt. Pay for each token the stream returns."
+          className="w-full resize-y rounded-lg border border-white/10 bg-[#0c1015] px-3.5 py-3 text-sm leading-relaxed text-slate-100 placeholder:text-slate-600 focus:border-teal-200/50 focus:outline-none disabled:opacity-65"
         />
       </div>
 
       {/* Deposit float selector + Start / Kill actions */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-y border-white/[0.08] py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <label
             htmlFor="deposit-input"
             className="text-xs font-medium whitespace-nowrap text-slate-400"
           >
-            Channel Float ({asset})
+            Budget ({asset})
           </label>
           <div className="flex items-center gap-1">
             {DEPOSIT_PRESETS.map((preset) => {
@@ -249,10 +248,10 @@ export function StreamWorkspace({
                   disabled={status !== 'idle' && status !== 'settled'}
                   onClick={() => onDepositAmountChange(preset)}
                   className={[
-                    'font-mono-tabular min-h-[30px] rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
+                    'font-mono-tabular min-h-[40px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
                     active
-                      ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                      : 'border-slate-700/80 bg-slate-900 text-slate-400 hover:text-slate-200',
+                      ? 'border-teal-200/35 bg-teal-200/10 text-teal-100'
+                      : 'border-white/10 bg-white/[0.025] text-slate-400 hover:text-slate-200',
                     status !== 'idle' && status !== 'settled'
                       ? 'cursor-not-allowed opacity-55'
                       : 'cursor-pointer',
@@ -276,7 +275,7 @@ export function StreamWorkspace({
                 if (Number.isFinite(val) && val > 0) onDepositAmountChange(val);
               }}
               aria-label={`Custom deposit float in ${asset}`}
-              className="font-mono-tabular w-20 rounded-lg border border-slate-700/80 bg-[#070A0F] px-2 py-1 text-xs text-slate-100 disabled:opacity-55"
+              className="font-mono-tabular w-20 rounded-md border border-white/10 bg-[#0c1015] px-2 py-1.5 text-xs text-slate-100 disabled:opacity-55"
             />
           </div>
         </div>
@@ -286,7 +285,7 @@ export function StreamWorkspace({
             type="button"
             disabled={!canStart || isOpening || isSettling}
             onClick={onStart}
-            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 shadow-lg shadow-cyan-500/15 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 sm:flex-initial"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg bg-teal-200 px-4 py-2 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-45 sm:flex-initial"
           >
             <Play className="h-4 w-4 fill-current" aria-hidden="true" />
             <span>{isOpening ? 'Opening…' : 'Start Stream'}</span>
@@ -296,10 +295,10 @@ export function StreamWorkspace({
             type="button"
             disabled={!canKill}
             onClick={onKill}
-            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-red-500/60 bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-red-900/30 transition-all hover:bg-red-500 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800/70 disabled:text-slate-500 disabled:shadow-none sm:flex-initial"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-4 py-2 text-sm font-medium text-red-200 transition-colors hover:bg-red-400/15 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.025] disabled:text-slate-600 sm:flex-initial"
           >
             <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            <span>Kill Stream</span>
+            <span>Stop stream</span>
           </button>
         </div>
       </div>
@@ -358,11 +357,11 @@ export function StreamWorkspace({
       )}
 
       {/* Live token-by-token output */}
-      <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-950/80 px-3.5 py-2 text-[11px] text-slate-400">
+      <div className="flex flex-1 flex-col overflow-hidden rounded-lg border border-white/[0.08] bg-[#0c1015]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5 text-[11px] text-slate-500">
           <div className="flex items-center gap-4 font-mono-tabular">
             <span className="inline-flex items-center gap-1.5">
-              <Zap className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+              <Zap className="h-3 w-3 text-teal-200" aria-hidden="true" />
               <strong className="text-slate-200">{tokenCount}</strong> tokens
             </span>
             <span className="inline-flex items-center gap-1.5">
@@ -374,7 +373,7 @@ export function StreamWorkspace({
             </span>
           </div>
           <span className="text-[10px] tracking-wide text-slate-500 uppercase">
-            SSE Live Output
+            Live output
           </span>
         </div>
 
@@ -390,13 +389,11 @@ export function StreamWorkspace({
                 <Terminal className="h-5 w-5 text-slate-500" aria-hidden="true" />
               </div>
               <p className="text-sm font-medium text-slate-300">
-                Ready to stream metered AI tokens
+                Stream output will appear here
               </p>
               <p className="max-w-sm text-xs text-slate-500">
-                Click <span className="font-semibold text-cyan-300">Start Stream</span> to lock a{' '}
-                {currencySign}
-                {depositAmount.toFixed(2)} {asset} channel and watch rolling Ed25519 micro-vouchers
-                sign every 5 tokens.
+                Start a {currencySign}{depositAmount.toFixed(2)} {asset} channel. A signed voucher
+                records usage every five tokens.
               </p>
             </div>
           )}

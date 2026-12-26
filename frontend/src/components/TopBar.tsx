@@ -13,19 +13,19 @@ const ASSET_OPTIONS: Array<{
     symbol: 'USDC',
     sign: '$',
     dotClass: 'bg-blue-400',
-    activeBorderClass: 'border-blue-400/60 bg-blue-500/15 text-blue-100',
+    activeBorderClass: 'border-teal-300/35 bg-teal-300/10 text-teal-100',
   },
   {
     symbol: 'EURC',
     sign: '€',
-    dotClass: 'bg-indigo-400',
-    activeBorderClass: 'border-indigo-400/60 bg-indigo-500/15 text-indigo-100',
+    dotClass: 'bg-teal-300',
+    activeBorderClass: 'border-teal-300/35 bg-teal-300/10 text-teal-100',
   },
   {
     symbol: 'USDT0',
     sign: '$',
     dotClass: 'bg-emerald-400',
-    activeBorderClass: 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100',
+    activeBorderClass: 'border-teal-300/35 bg-teal-300/10 text-teal-100',
   },
 ];
 
@@ -77,16 +77,16 @@ export function TopBar({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#07090D]/85 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0b0e12]/95">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
         {/* Brand + Stellar Testnet badge */}
         <div className="flex items-center gap-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/35 bg-gradient-to-br from-cyan-500/20 to-emerald-500/15 shadow-sm shadow-cyan-500/10">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-teal-200/20 bg-teal-200/[0.08]">
               <svg
                 aria-hidden="true"
                 viewBox="0 0 24 24"
-                className="h-5 w-5 text-cyan-300"
+                className="h-5 w-5 text-teal-200"
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="2.2"
@@ -103,14 +103,14 @@ export function TopBar({
                   MPP Channels
                 </span>
               </div>
-              <p className="text-[11px] leading-tight text-slate-400">
-                Pay-per-token AI inference on Soroban
+              <p className="mt-0.5 text-xs leading-tight text-slate-500">
+                Metered inference on Stellar
               </p>
             </div>
           </div>
 
           <div
-            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300"
+            className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-slate-300"
             title={
               backendOnline
                 ? `Connected to PayPulse proxy (${health?.mode ?? 'testnet-sandbox'})`
@@ -118,17 +118,17 @@ export function TopBar({
             }
           >
             {backendOnline ? (
-              <Radio className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+              <Radio className="h-3 w-3 text-teal-200" aria-hidden="true" />
             ) : (
               <ShieldCheck className="h-3 w-3 text-amber-400" aria-hidden="true" />
             )}
-            <span>Stellar Testnet</span>
-            <span className="hidden text-emerald-400/70 sm:inline">
+            <span>Stellar</span>
+            <span className="hidden text-slate-500 sm:inline">
               {!backendOnline
-                ? '• Offline'
+                ? '· Offline'
                 : health?.mode === 'testnet-live'
-                  ? '• Live'
-                  : '• Sandbox'}
+                  ? '· Live'
+                  : '· Sandbox'}
             </span>
           </div>
 
@@ -173,8 +173,8 @@ export function TopBar({
         <div className="flex flex-wrap items-center gap-2.5">
           <div
             role="group"
-            aria-label="Select settlement stablecoin"
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
+            aria-label="Settlement asset"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/20 p-1"
           >
             {ASSET_OPTIONS.map((asset) => {
               const active = selectedAsset === asset.symbol;
@@ -186,7 +186,7 @@ export function TopBar({
                   aria-pressed={active}
                   onClick={() => onSelectAsset(asset.symbol)}
                   className={[
-                    'inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors',
+                    'inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
                     active
                       ? asset.activeBorderClass
                       : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-200',
@@ -210,9 +210,9 @@ export function TopBar({
             aria-label={
               walletAddress
                 ? `Copy connected wallet address ${walletAddress}`
-                : 'Ephemeral session wallet ready'
+                : 'Session wallet ready'
             }
-            className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800/90 disabled:cursor-default disabled:opacity-80"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-80"
           >
             <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
             <Wallet className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />

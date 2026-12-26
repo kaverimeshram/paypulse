@@ -24,7 +24,7 @@ import type {
 } from './types';
 
 const DEFAULT_PROMPT =
-  'Explain how PayPulse uses Stellar Soroban payment channels and Ed25519 micro-vouchers to stream AI inference.';
+  'Show how PayPulse charges for five tokens at a time, signs a voucher, and returns unused channel funds at settlement.';
 
 const FALLBACK_PRICE: Record<AssetSymbol, { sign: string; price: number }> = {
   USDC: { sign: '$', price: 0.00002 },
@@ -333,7 +333,7 @@ export function App() {
         backendOnline={backendOnline}
       />
 
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
         {!backendOnline && (
           <div
             role="alert"
@@ -396,9 +396,9 @@ export function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/70 px-4 py-3 text-center text-[11px] text-slate-500 sm:px-6">
-        PayPulse • Stellar Hacks: Full Orbit (Wild — Moonshot Track) • Unidirectional Soroban MPP
-        Payment Channels ({selectedAsset})
+      <footer className="border-t border-white/[0.07] px-4 py-4 text-center text-[11px] text-slate-600 sm:px-6">
+        Usage stays off chain until settlement. PayPulse submits the latest signed voucher to
+        Soroban and returns the unused {selectedAsset} balance.
       </footer>
     </div>
   );
