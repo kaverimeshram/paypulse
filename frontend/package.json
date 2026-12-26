@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  },
   "description": "PayPulse dark-mode fintech dashboard for pay-per-token AI streaming over Stellar MPP channels",
   "scripts": {
     "dev": "vite --port 5173",

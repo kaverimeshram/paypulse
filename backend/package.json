@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  },
   "description": "PayPulse MPP streaming AI metering proxy with Ed25519 micro-vouchers for Stellar Soroban",
   "scripts": {
     "dev": "tsx watch src/index.ts",
