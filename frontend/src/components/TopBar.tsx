@@ -1,11 +1,13 @@
 import { Check, Copy, ExternalLink, Radio, ShieldCheck, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { truncateMiddle } from '../api';
-import type { AssetMeta, AssetSymbol, HealthInfo } from '../types';
+import type { AssetMeta, AssetSymbol, ChannelProtocol, HealthInfo } from '../types';
 
 interface TopBarProps {
   selectedAsset: AssetSymbol;
   onSelectAsset: (asset: AssetSymbol) => void;
+  protocol: ChannelProtocol;
+  onSelectProtocol: (protocol: ChannelProtocol) => void;
   assetDisabled: boolean;
   walletAddress: string | null;
   walletRole: string;
@@ -18,6 +20,8 @@ interface TopBarProps {
 export function TopBar({
   selectedAsset,
   onSelectAsset,
+  protocol,
+  onSelectProtocol,
   assetDisabled,
   walletAddress,
   walletRole,
@@ -80,6 +84,29 @@ export function TopBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Channel protocol" className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/20 p-1">
+            {(
+              [
+                ['paypulse', 'PayPulse contract', 'One shared PayPulse channel contract'],
+                ['mpp', 'MPP channel', "Stellar's reference one-way-channel (MPP channel mode), opened via factory"],
+              ] as const
+            ).map(([value, label, title]) => {
+              const active = protocol === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  title={title}
+                  disabled={assetDisabled}
+                  aria-pressed={active}
+                  onClick={() => onSelectProtocol(value)}
+                  className={`inline-flex min-h-10 items-center rounded-md border px-3 text-xs font-medium transition-colors ${active ? 'border-teal-300/35 bg-teal-300/10 text-teal-100' : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'} disabled:cursor-not-allowed disabled:opacity-60`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
           {assets.length > 0 && (
             <div role="group" aria-label="Settlement asset" className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/20 p-1">
               {assets.map((asset) => {

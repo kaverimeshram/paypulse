@@ -22,6 +22,7 @@ import { TopBar } from './components/TopBar';
 import type {
   AssetMeta,
   AssetSymbol,
+  ChannelProtocol,
   ChannelState,
   ChannelStatus,
   HealthInfo,
@@ -35,7 +36,18 @@ import {
   signVoucherMessageHex,
   type ClientWalletSession,
 } from './wallet';
-import { SpendGuard, TESTNET_SAC, assertOpenTransaction, bytesToHex } from './lib/paypulseClient';
+import {
+  SpendGuard,
+  TESTNET_MPP_FACTORY_ID,
+  TESTNET_SAC,
+  assertFactoryWasmHash,
+  assertMppOpenTransaction,
+  assertOpenTransaction,
+  bytesToHex,
+} from './lib/paypulseClient';
+
+const RPC_URL = (import.meta.env.VITE_STELLAR_RPC_URL ?? '').trim() || 'https://soroban-testnet.stellar.org';
+const MPP_FACTORY_ID = (import.meta.env.VITE_PAYPULSE_MPP_FACTORY_ID ?? '').trim() || TESTNET_MPP_FACTORY_ID;
 
 /** Contract the buyer trusts. Pin it at build time; otherwise the server's value is used. */
 function pinnedContractId(health: HealthInfo): string {
@@ -51,6 +63,7 @@ export function App() {
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [assets, setAssets] = useState<AssetMeta[]>([]);
   const [selectedAsset, setSelectedAsset] = useState<AssetSymbol>('XLM');
+  const [protocol, setProtocol] = useState<ChannelProtocol>('paypulse');
   const [depositAmount, setDepositAmount] = useState<number>(0.5);
   const [prompt, setPrompt] = useState<string>(DEFAULT_PROMPT);
 
@@ -211,7 +224,8 @@ export function App() {
         !activeChannel ||
         activeChannel.status === 'settled' ||
         activeChannel.status === 'timeout' ||
-        activeChannel.asset !== selectedAsset
+        activeChannel.asset !== selectedAsset ||
+        activeChannel.protocol !== protocol
       ) {
         // Fresh ephemeral voucher keypair per channel.
         activeWallet = loadOrCreateClientWallet(
@@ -236,19 +250,27 @@ export function App() {
             depositAmount,
             buyerAddress: activeWallet.buyerAddress,
             buyerPublicKeyHex: activeWallet.voucherPublicKeyHex,
+            protocol,
           });
           if (!health) throw new Error('Server health unknown; refusing to sign.');
           // Refuse to sign unless the transaction does exactly what the buyer asked for.
-          assertOpenTransaction({
+          const expect = {
             unsignedXdr: prepared.unsignedXdr,
             networkPassphrase: health.networkPassphrase,
-            contractId: pinnedContractId(health),
             buyerAddress: activeWallet.buyerAddress,
             providerAddress: health.providerAddress,
             tokenAddress: TESTNET_SAC[selectedAsset],
             depositStroops: BigInt(Math.round(depositAmount * 10_000_000)),
             voucherPublicKeyHex: activeWallet.voucherPublicKeyHex,
-          });
+          };
+          let expectedContract: string;
+          if (protocol === 'mpp') {
+            await assertFactoryWasmHash({ rpcUrl: RPC_URL, networkPassphrase: health.networkPassphrase, factoryId: MPP_FACTORY_ID });
+            expectedContract = assertMppOpenTransaction({ ...expect, factoryId: MPP_FACTORY_ID }).channelAddress;
+          } else {
+            expectedContract = pinnedContractId(health);
+            assertOpenTransaction({ ...expect, contractId: expectedContract });
+          }
           const signedXdr = signTransactionXdr(
             prepared.unsignedXdr,
             prepared.networkPassphrase,
@@ -258,12 +280,16 @@ export function App() {
             draftId: prepared.draftId,
             signedXdr,
           });
+          if (activeChannel.contractId !== expectedContract) {
+            throw new Error(`Server registered the channel on ${activeChannel.contractId}, expected ${expectedContract}.`);
+          }
         } else {
           activeChannel = await openSandboxChannel({
             asset: selectedAsset,
             depositAmount,
             buyerAddress: activeWallet.buyerAddress,
             buyerPublicKeyHex: activeWallet.voucherPublicKeyHex,
+            protocol,
           });
         }
 
@@ -277,6 +303,7 @@ export function App() {
           onChainChannelId: BigInt(activeChannel.onChainChannelId),
           depositStroops: BigInt(activeChannel.depositStroops),
           pricePerChunkStroops: BigInt(quotedPrice),
+          protocol: activeChannel.protocol ?? 'paypulse',
         });
         setChannel(activeChannel);
         setOutputText('');
@@ -537,6 +564,12 @@ export function App() {
           <TopBar
             selectedAsset={selectedAsset}
             onSelectAsset={handleSelectAsset}
+            protocol={protocol}
+            onSelectProtocol={(p) => {
+              if (isStreaming) return;
+              if (channel && channel.status !== 'settled') resetForFreshChannel();
+              setProtocol(p);
+            }}
             assetDisabled={backendStatus !== 'online' || isStreaming || isOpening || isSettling}
             walletAddress={channel?.buyerAddress ?? wallet.buyerAddress}
             walletRole="Buyer (Local Key)"

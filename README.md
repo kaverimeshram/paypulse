@@ -1,7 +1,11 @@
 # PayPulse
 
-**Pay-per-token AI on Stellar: the streaming layer for MPP-style payment sessions.**
+**Pay-per-token AI on Stellar: MPP payment channels, metered inside a single LLM stream.**
 An agent locks a capped deposit, the stream pauses the moment it stops signing, and one transaction pays for exactly the chunks delivered and refunds the rest.
+
+Two channel backends, one streaming protocol:
+- **MPP channel mode**: Stellar's reference [`one-way-channel`](https://github.com/stellar-experimental/one-way-channel) (the contract behind `@stellar/mpp` channel mode), opened through its factory, with standard MPP commitments and `stellar`/`channel` credentials, carried inside the SSE stream.
+- **PayPulse contract**: one shared hardened contract holding every channel (no per-channel deploy), with contract-bound commitments.
 
 Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM.
 
@@ -20,6 +24,27 @@ Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM
 4. **Settle.** The provider redeems the latest commitment in **one** `close_cooperative` transaction: it pays the provider what is owed and refunds the rest to the buyer.
 5. **Reconcile.** If the model reports `usage.completion_tokens`, the bill is `min(chunks delivered, completion tokens)`. Reconciliation can only lower a bill. In a live run the model reported 115 tokens (mostly hidden reasoning) and the buyer paid for the 18 chunks it received.
 
+## MPP channel mode, inside a stream
+
+MPP channel mode on Stellar today charges per HTTP request (`402 → sign → 200` per call). PayPulse carries the same MPP pieces inside **one** streamed LLM response:
+
+| MPP piece | Standard | PayPulse |
+| --- | --- | --- |
+| Contract | `stellar-experimental/one-way-channel` | Same, built at commit `25dea1b`, deployed through its factory [`CDU6FQ…PX4`](https://stellar.expert/explorer/testnet/contract/CDU6FQNPABNAAFKYZNZVRVNTWUOIDQXW52DN4LOMDOP3K62P3OSGXPX4) |
+| Commitment | `prepare_commitment(amount)` = `{amount, channel, domain:"chancmmt", network}` XDR | Built **locally**, byte-identical (test pins the bytes a live channel returned), so no RPC simulation per commitment mid-stream |
+| Challenge | `stellar`/`channel` request: `amount`, `channel`, `methodDetails.cumulativeAmount` | Sent in the `voucher_required` SSE event every 5 chunks |
+| Credential | `{action:"voucher", amount, signature}` | Accepted by `POST /api/channel/voucher` |
+| Settlement | Recipient calls `close(amount, sig)`; remainder auto-refunds | Same |
+| Code check | Open issue [stellar-mpp-sdk#73](https://github.com/stellar/stellar-mpp-sdk/issues/73): nothing pins the channel code | Client reads `factory.wasm_hash()` and refuses unless it equals the reference build, then checks `factory.open → __constructor → transfer(deposit)` is the only authorization |
+
+```bash
+npx --prefix backend tsx cli/paypulse-cli.ts --protocol mpp --asset XLM --deposit 0.5 --max-tokens 30
+```
+
+Live run: [open via factory](https://stellar.expert/explorer/testnet/tx/105ac4a255de24b3b5e5006648f8c1849f9593d536bbc055a4c0409a7a23a81c) → 30 chunks, 6 MPP commitments → [close](https://stellar.expert/explorer/testnet/tx/f644e10567685ef1a9f3c2da3b7a0d33bc532e3ec36714bfe4f275a987a938ff). On-chain afterwards: `withdrawn = 30000`, `balance = 0` on channel [`CCEBOG…NM4P`](https://stellar.expert/explorer/testnet/contract/CCEBOG4ZSESSJMK7E2PRZM3AITDKCG7VP2BLNEWYW2ASKKAHXG5SNM4P). In the web console, switch the top bar to **MPP channel**.
+
+Not done: PayPulse does not use the `@stellar/mpp` npm package itself (0.7.1 targets `stellar-sdk` 15 and breaks on 17's XDR objects), and challenges travel in the SSE stream rather than mppx `WWW-Authenticate: Payment` headers. Buyer exit is the contract's own `close_start` → `refund`, signed by the buyer; there is no UI for it yet.
+
 ## Live Stellar Testnet proof
 
 | | |
@@ -35,6 +60,7 @@ Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM
 | USDC, circuit breaker at 25 chunks | 25 | 5 | $0.0005 / $0.0495 | [open](https://stellar.expert/explorer/testnet/tx/0bdb4fc13ac7799d4c7275cd462204a4be9bc58fcbcfe34202f45469425de0bf) · [settle](https://stellar.expert/explorer/testnet/tx/e8aa7137676879e73b3d153a8c2f7e8733ac4c1a5237f0ce95068f7d5dee0a51) |
 | XLM, full answer | 35 | 7 | 0.0035 / 0.2965 XLM | [open](https://stellar.expert/explorer/testnet/tx/ff722c5f2068c92cf419e8bd831b51e0a5be87b219eceb0c450ca67daa82af17) · [settle](https://stellar.expert/explorer/testnet/tx/244e2189aafd8c5e202d1f6a6ecc239cbcfabf2ee99d08a48137a4ed44fd93c7) |
 | XLM, full answer | 40 | 8 | 0.0040 / 0.2960 XLM | [open](https://stellar.expert/explorer/testnet/tx/9e06ab27e2a22bdff785ca0fcea21a99197301c034f13ab5515ef0fb7407356e) · [settle](https://stellar.expert/explorer/testnet/tx/5b87820463c7fb94fa926230546c6c23b49129f78392745a1c2cf518cc7be4f8) |
+| **MPP channel mode**, circuit breaker at 30 | 30 | 6 | 0.0030 / 0.4970 XLM | [open](https://stellar.expert/explorer/testnet/tx/105ac4a255de24b3b5e5006648f8c1849f9593d536bbc055a4c0409a7a23a81c) · [close](https://stellar.expert/explorer/testnet/tx/f644e10567685ef1a9f3c2da3b7a0d33bc532e3ec36714bfe4f275a987a938ff) |
 | XLM, full answer | 26 | 6 | 0.0026 / 0.2974 XLM | [open](https://stellar.expert/explorer/testnet/tx/1d831e6d51b2fb895616fabacaf500adb6b6212d2897ad4d34fe8d0844392bd4) · [settle](https://stellar.expert/explorer/testnet/tx/5d26b5da845291ea3160082793d9843d9dd4f20de64d46cf4026febc66cf83d8) |
 
 Every run: many off-chain commitments, **one** on-chain settlement. Read any channel yourself:
@@ -60,7 +86,7 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
   npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 40
 ```
 
-**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (14 tests) · `npm run build`
+**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (16 tests) · `npm run build`
 
 ## Security model
 
@@ -84,9 +110,9 @@ Commitment payload (shared byte-for-byte by `contracts/paypulse-channel/src/lib.
 "PAYPULSE_V2" (11) || network_id (32) || contract address ScVal XDR (40) || channel_id u64 BE (8) || cumulative_amount i128 BE (16) || nonce u64 BE (8)
 ```
 
-## How it relates to MPP sessions
+## PayPulse contract vs. MPP channel mode
 
-PayPulse follows the same design as Stellar's reference [`one-way-channel`](https://github.com/stellar-experimental/one-way-channel) used by MPP channel mode: cumulative Ed25519 commitments, recipient-only redemption, partial `settle`, `top_up`, and a buyer refund path. What it adds for LLM streaming:
+The PayPulse contract follows the same safety design as the reference one-way-channel: cumulative Ed25519 commitments, recipient-only redemption, partial `settle`, `top_up`, and a buyer refund path. What streaming adds either way:
 
 | | MPP channel mode today | PayPulse |
 | --- | --- | --- |
@@ -97,7 +123,7 @@ PayPulse follows the same design as Stellar's reference [`one-way-channel`](http
 
 ## What is not done (honest list)
 
-- **Not wire-compatible with `@stellar/mpp` yet.** PayPulse uses its own 402 challenge and commitment format. Speaking the MPP session wire format is the next step.
+- **MPP mode is protocol-compatible, not package-compatible.** Same contract, commitment bytes, challenge and credential fields, but not the `@stellar/mpp` npm package or mppx HTTP headers (see above).
 - **Billing unit is a streamed chunk**, not a tokenizer-exact token; reconciliation with the model's reported usage only ever lowers the bill.
 - **Browser trust:** in the web console the page's code is served by the same server, so the browser guard protects against a compromised API, not a compromised page. The CLI with `--contract` pinned is the fully server-independent path.
 - **Browser keys are ephemeral Testnet keys** in session storage. No Freighter/Varial or passkey wallet integration yet.
@@ -109,9 +135,9 @@ PayPulse follows the same design as Stellar's reference [`one-way-channel`](http
 | Criterion | Where to look |
 | --- | --- |
 | **Working product (30)** | Live contract + 6 linked open/settle pairs above (XLM and USDC, real LLM); `npm start` sandbox works with zero keys. |
-| **Innovation (25)** | Mid-stream payment gating inside one SSE response; client-side spend guard; reconciliation that can only lower a bill; shared-contract channel design. |
+| **Innovation (25)** | MPP channel mode metered inside one SSE response (SDF's "pay per token" idea); client pins the reference channel code (MPP issue #73); client-side spend guard; reconciliation that can only lower a bill. |
 | **Market fit (25)** | OpenAI-compatible `/v1/chat/completions` with `Authorization: Bearer <channel token>`, agent CLI with circuit breaker, XLM and USDC. |
-| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 14 backend tests, shared byte-exact commitment builder verified on-chain. |
+| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 16 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
 
 ## Hackathon transparency
 
@@ -121,7 +147,8 @@ PayPulse follows the same design as Stellar's reference [`one-way-channel`](http
   - Non-custodial client signing with a client-side open-transaction check and `SpendGuard` (browser + CLI).
   - SSE backpressure gating, OpenAI-compatible 402 gateway, upstream usage reconciliation (buyer-safe).
   - Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Railway config.
-  - Live XLM and USDC runs with a real LLM (table above).
+  - MPP channel mode on Stellar's reference one-way-channel via factory, with client-side code pinning.
+  - Live XLM, USDC and MPP runs with a real LLM (table above).
 
 ## API
 
@@ -129,7 +156,7 @@ PayPulse follows the same design as Stellar's reference [`one-way-channel`](http
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | – | Mode, contract, provider, LLM |
 | `GET` | `/api/assets` | – | XLM/USDC SACs and quoted price per chunk |
-| `POST` | `/api/channel/prepare-open` | – | Unsigned, simulated `open_channel_with_key` XDR |
+| `POST` | `/api/channel/prepare-open` | – | Unsigned, simulated open XDR (`protocol: "paypulse"` or `"mpp"`) |
 | `POST` | `/api/channel/submit-open` | – | Relay client-signed XDR; returns channel + `accessToken` |
 | `POST` | `/api/channel/open` | – | Sandbox channel |
 | `POST` | `/api/stream` | Bearer | SSE stream with `voucher_required` gating |

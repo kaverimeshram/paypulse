@@ -26,7 +26,9 @@ import {
   SpendGuard,
   assertOpenTransaction,
   buildCommitmentMessage,
+  buildMppCommitment as clientMppCommitment,
 } from '../../../frontend/src/lib/paypulseClient.js';
+import { buildMppCommitment } from '../mpp.js';
 
 const CONTRACT = 'CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX';
 import {
@@ -355,6 +357,59 @@ describe('Non-Custodial ChannelStore, Backpressure & Persistence', () => {
     const tokens = tokenizeText('PayPulse streams AI tokens on Stellar.');
     assert.ok(tokens.length >= 5);
     assert.equal(tokens.join(''), 'PayPulse streams AI tokens on Stellar.');
+  });
+});
+
+describe('MPP channel mode', () => {
+  // Returned by prepare_commitment(12345) on a live Testnet one-way-channel opened via our factory.
+  const LIVE_CHANNEL = 'CDV6QFG3M74Q3IOI6DZ5UB6KISAJREFXQUMPKYIB5R3K67YG7URN5YRW';
+  const LIVE_PREPARE_COMMITMENT_12345 =
+    '0000001100000001000000040000000f00000006616d6f756e7400000000000a000000000000000000000000000030390000000f000000076368616e6e656c000000001200000001ebe814db67f90da1c8f0f3da07ca44809890b78518f56101ec76af7f06fd22de0000000f00000006646f6d61696e00000000000f000000086368616e636d6d740000000f000000076e6574776f726b000000000d00000020cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472';
+
+  it('server and client build the exact bytes the on-chain prepare_commitment returns', () => {
+    const server = buildMppCommitment({ networkPassphrase: Networks.TESTNET, channelAddress: LIVE_CHANNEL, amount: 12_345n });
+    const client = clientMppCommitment({ networkPassphrase: Networks.TESTNET, channelAddress: LIVE_CHANNEL, amount: 12_345n });
+    assert.equal(server.toString('hex'), LIVE_PREPARE_COMMITMENT_12345);
+    assert.equal(Buffer.from(client).toString('hex'), LIVE_PREPARE_COMMITMENT_12345);
+  });
+
+  it('streams with MPP challenges and accepts an MPP-signed commitment', () => {
+    const clientKp = generateEd25519Keypair();
+    const store = new ChannelStore({ persistPath: null });
+    const opened = store.openChannel({
+      asset: 'XLM',
+      depositAmount: 0.5,
+      buyerPublicKeyHex: clientKp.publicKeyHex,
+      forceSandbox: true,
+      protocol: 'mpp',
+    });
+    assert.equal(opened.protocol, 'mpp');
+    store.beginStream(opened.channelId);
+    let challenge: (ReturnType<typeof store.recordToken>['needsClientVoucher'] & { mpp?: { request: { channel: string; methodDetails: { cumulativeAmount: string } } } }) | null = null;
+    for (let i = 0; i < 5; i += 1) challenge = store.recordToken(opened.channelId).needsClientVoucher as typeof challenge;
+    assert.ok(challenge?.mpp);
+    assert.equal(challenge.mpp.request.channel, opened.contractId);
+    assert.equal(challenge.mpp.request.methodDetails.cumulativeAmount, '5000');
+
+    const guard = new SpendGuard({
+      networkPassphrase: Networks.TESTNET,
+      contractId: opened.contractId,
+      onChainChannelId: 0n,
+      depositStroops: 5_000_000n,
+      pricePerChunkStroops: 1_000n,
+      protocol: 'mpp',
+    });
+    for (let i = 0; i < 5; i += 1) guard.noteChunk();
+    const approved = guard.approve(challenge);
+    const sig = signVoucherPayload(clientKp.privateKey, Buffer.from(approved.message));
+    const res = store.submitClientVoucher({
+      channelId: opened.channelId,
+      nonce: approved.nonce,
+      amountStroops: approved.amount.toString(),
+      signatureHex: sig.toString('hex'),
+    });
+    assert.equal(res.voucher.verified, true);
+    assert.equal(res.voucher.messageHex, Buffer.from(approved.message).toString('hex'));
   });
 });
 

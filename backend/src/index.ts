@@ -18,6 +18,7 @@ import {
   getStellarMode,
   LiveChannelErrorCode,
 } from './stellar.js';
+import { getMppChannelWasmHash, getMppFactoryId } from './mpp.js';
 
 const app = express();
 const store = new ChannelStore();
@@ -116,6 +117,14 @@ app.get('/api/health', (_req: Request, res: Response) => {
     llmSource: llm.llmSource,
     llmModel: llm.llmModel,
     nonCustodialSupported: true,
+    protocols: ['paypulse', 'mpp'],
+    mpp: {
+      method: 'stellar',
+      intent: 'channel',
+      contract: 'stellar-experimental/one-way-channel',
+      factoryId: getMppFactoryId(),
+      channelWasmHash: getMppChannelWasmHash(),
+    },
     assets: ASSET_SYMBOLS,
     timestamp: new Date().toISOString(),
   });
@@ -169,6 +178,7 @@ const PrepareOpenSchema = z.object({
   buyerAddress: z.string().regex(/^G[A-Z2-7]{55}$/),
   buyerPublicKeyHex: z.string().regex(/^(0x)?[a-fA-F0-9]{64}$/),
   expiryOffsetLedgers: z.coerce.number().int().min(20).max(100_000).optional(),
+  protocol: z.enum(['paypulse', 'mpp']).default('paypulse'),
 });
 
 app.post('/api/channel/prepare-open', async (req: Request, res: Response) => {
@@ -219,6 +229,7 @@ const OpenChannelSchema = z.object({
   buyerPublicKeyHex: z.string().regex(/^(0x)?[a-fA-F0-9]{64}$/).optional(),
   expiryOffsetLedgers: z.coerce.number().int().min(20).max(100_000).optional(),
   forceSandbox: z.boolean().optional(),
+  protocol: z.enum(['paypulse', 'mpp']).default('paypulse'),
 });
 
 app.post('/api/channel/open', async (req: Request, res: Response) => {
@@ -260,13 +271,36 @@ app.get('/api/channel/:channelId/challenge', (req: Request, res: Response) => {
   }
 });
 
-const SubmitVoucherSchema = z.object({
-  channelId: z.string().min(1),
-  nonce: z.coerce.number().int().positive(),
-  amountStroops: z.string().regex(/^\d+$/),
-  signatureHex: z.string().regex(/^(0x)?[a-fA-F0-9]{128}$/),
-  tokenCount: z.coerce.number().int().nonnegative().optional(),
-});
+const SubmitVoucherSchema = z.union([
+  z.object({
+    channelId: z.string().min(1),
+    nonce: z.coerce.number().int().positive(),
+    amountStroops: z.string().regex(/^\d+$/),
+    signatureHex: z.string().regex(/^(0x)?[a-fA-F0-9]{128}$/),
+    tokenCount: z.coerce.number().int().nonnegative().optional(),
+  }),
+  // MPP `stellar`/`channel` credential, as produced by @stellar/mpp's channel client.
+  z
+    .object({
+      channelId: z.string().min(1),
+      nonce: z.coerce.number().int().positive(),
+      tokenCount: z.coerce.number().int().nonnegative().optional(),
+      credential: z.object({
+        payload: z.object({
+          action: z.literal('voucher'),
+          amount: z.string().regex(/^\d+$/),
+          signature: z.string().regex(/^[a-fA-F0-9]{128}$/),
+        }),
+      }),
+    })
+    .transform((v) => ({
+      channelId: v.channelId,
+      nonce: v.nonce,
+      tokenCount: v.tokenCount,
+      amountStroops: v.credential.payload.amount,
+      signatureHex: v.credential.payload.signature,
+    })),
+]);
 
 app.post('/api/channel/voucher', (req: Request, res: Response) => {
   const parsed = SubmitVoucherSchema.safeParse(req.body ?? {});
@@ -355,6 +389,7 @@ app.post('/api/stream', async (req: Request, res: Response) => {
     depositAmount: existing.depositAmount,
     buyerPublicKeyHex: existing.buyerPublicKeyHex,
     mode: existing.mode,
+    protocol: existing.protocol,
     nonCustodial: existing.nonCustodial,
     llmSource: existing.llmSource,
     llmModel: existing.llmModel,
@@ -490,6 +525,11 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
         },
         payment: {
           protocol: 'paypulse-v2',
+          // Channels can also be opened on Stellar's reference one-way-channel (MPP channel mode).
+          methods: [
+            { protocol: 'paypulse', contractId: getContractId() },
+            { protocol: 'mpp', method: 'stellar', intent: 'channel', factoryId: getMppFactoryId(), channelWasmHash: getMppChannelWasmHash() },
+          ],
           network: 'stellar-testnet',
           networkPassphrase: getNetworkPassphrase(),
           contractId: getContractId(),

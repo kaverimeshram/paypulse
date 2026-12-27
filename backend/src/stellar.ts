@@ -212,7 +212,7 @@ export interface SettlementTxResult {
   mode: 'testnet-live' | 'testnet-sandbox';
 }
 
-async function pollTransactionUntilSettled(
+export async function pollTransactionUntilSettled(
   server: rpc.Server,
   txHash: string,
   timeoutMs = 35_000,
@@ -235,7 +235,7 @@ async function pollTransactionUntilSettled(
   );
 }
 
-async function invokeContractMethod(params: {
+export async function invokeContractMethod(params: {
   server: rpc.Server;
   contractId: string;
   method: string;
@@ -273,7 +273,7 @@ async function invokeContractMethod(params: {
   return pollTransactionUntilSettled(params.server, sendResponse.hash);
 }
 
-async function checkBuyerSacBalance(params: {
+export async function checkBuyerSacBalance(params: {
   server: rpc.Server;
   tokenAddress: string;
   buyerAddress: string;

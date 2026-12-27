@@ -1,6 +1,7 @@
 import type {
   AssetMeta,
   AssetSymbol,
+  ChannelProtocol,
   ChannelState,
   HealthInfo,
   SettlementReceipt,
@@ -97,6 +98,7 @@ export async function prepareOpenChannel(params: {
   depositAmount: number;
   buyerAddress: string;
   buyerPublicKeyHex: string;
+  protocol: ChannelProtocol;
 }): Promise<{
   draftId: string;
   unsignedXdr: string;
@@ -140,6 +142,7 @@ export async function openSandboxChannel(params: {
   depositAmount: number;
   buyerAddress: string;
   buyerPublicKeyHex: string;
+  protocol: ChannelProtocol;
 }): Promise<ChannelState> {
   const res = await fetch(apiUrl('/api/channel/open'), {
     method: 'POST',

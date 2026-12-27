@@ -43,8 +43,14 @@ export type BillingBasis =
   | 'rolling-voucher-floor'
   | 'streamed-chunks';
 
+/** `paypulse`: shared PayPulse contract. `mpp`: Stellar's reference one-way-channel (MPP channel mode). */
+export type ChannelProtocol = 'paypulse' | 'mpp';
+
 export interface ChannelState {
   channelId: string;
+  protocol: ChannelProtocol;
+  /** MPP mode: the one-way-channel factory that deployed `contractId`. */
+  factoryId: string | null;
   onChainChannelId: string;
   asset: AssetSymbol;
   buyerAddress: string;

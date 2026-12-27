@@ -19,6 +19,8 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
   npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 40
 ```
 
+MPP channel mode (Stellar reference one-way-channel): add `--protocol mpp`. To redeploy its factory: `scripts/deploy-mpp-factory.sh`.
+
 ## Tests
 
 ```bash
@@ -32,7 +34,8 @@ npm run build           # type-checks backend and frontend
 - `contracts/paypulse-channel/` – Soroban contract (`lib.rs`) and tests (`test.rs`).
 - `backend/src/` – Express metering server: `channelStore.ts` (channel state, billing), `stellar.ts` (Soroban RPC), `crypto.ts` (commitment bytes), `index.ts` (routes), `demoLlm.ts` (upstream LLM or simulator).
 - `frontend/src/lib/paypulseClient.ts` – buyer-side guard shared by the web console and `cli/paypulse-cli.ts`.
-- `scripts/` – Testnet deploy and funding.
+- `backend/src/mpp.ts` – MPP channel mode: factory open, MPP commitment, close.
+- `scripts/` – Testnet deploy (PayPulse contract and MPP factory) and funding.
 
 ## Rules that must hold
 

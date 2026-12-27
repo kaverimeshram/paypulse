@@ -19,8 +19,12 @@ const backendRequire = createRequire(path.resolve(currentDir, '../backend/packag
 const { Keypair } = backendRequire('@stellar/stellar-sdk') as typeof import('@stellar/stellar-sdk');
 import {
   SpendGuard,
+  TESTNET_MPP_FACTORY_ID,
   TESTNET_SAC,
+  assertFactoryWasmHash,
+  assertMppOpenTransaction,
   assertOpenTransaction,
+  type ChannelProtocol,
 } from '../frontend/src/lib/paypulseClient.js';
 
 interface CliOptions {
@@ -31,6 +35,7 @@ interface CliOptions {
   maxTokens: number | null;
   buyerSecret: string | null;
   contractId: string | null;
+  protocol: ChannelProtocol;
   fund: boolean;
   sandbox: boolean;
   json: boolean;
@@ -45,6 +50,7 @@ function parseArgs(argv: string[]): CliOptions {
     maxTokens: null,
     buyerSecret: process.env.PAYPULSE_BUYER_SECRET?.trim() || null,
     contractId: process.env.PAYPULSE_CONTRACT_ID?.trim() || null,
+    protocol: 'paypulse',
     fund: true,
     sandbox: false,
     json: false,
@@ -112,6 +118,14 @@ function parseArgs(argv: string[]): CliOptions {
           i += 1;
         }
         break;
+      case '--protocol':
+        if (next === 'mpp' || next === 'paypulse') {
+          opts.protocol = next;
+          i += 1;
+        } else {
+          throw new Error(`Invalid --protocol "${next}". Use paypulse or mpp.`);
+        }
+        break;
       case '--no-fund':
         opts.fund = false;
         break;
@@ -136,6 +150,7 @@ Options:
   --max-tokens <n>        Trigger circuit breaker stop after n chunks
   --buyer-secret <S...>   Optional existing Stellar Testnet secret key (otherwise ephemeral)
   --contract <C...>       Pin the PayPulse contract ID (else taken from the server and printed)
+  --protocol <p>          paypulse (shared PayPulse contract) | mpp (Stellar one-way-channel, MPP channel mode)
   --no-fund               Skip automatic Friendbot funding on fresh XLM keypairs
   --sandbox               Force off-chain sandbox simulation
   --json                  Emit final result as JSON for agent pipelines
@@ -154,6 +169,7 @@ interface HealthResponse {
   networkPassphrase: string;
   contractId: string;
   providerAddress: string;
+  mpp?: { factoryId: string; channelWasmHash: string };
   llmSource: 'upstream' | 'simulator';
   llmModel: string;
 }
@@ -234,6 +250,8 @@ async function run(): Promise<void> {
 
   // Pin everything the buyer relies on before talking money with the server.
   const contractId = opts.contractId ?? health.contractId;
+  const mppFactoryId = process.env.PAYPULSE_MPP_FACTORY_ID?.trim() || TESTNET_MPP_FACTORY_ID;
+  const rpcUrl = process.env.STELLAR_RPC_URL?.trim() || 'https://soroban-testnet.stellar.org';
   const providerAddress = health.providerAddress;
   const assetsRes = await fetch(`${opts.url}/api/assets`);
   const quoted = ((await assetsRes.json()) as { assets: Array<{ symbol: string; pricePerTokenStroops: string }> }).assets.find(
@@ -253,10 +271,15 @@ async function run(): Promise<void> {
   );
   log(`   Buyer Account : ${buyerStellarKp.publicKey()}`);
   log(`   Voucher Key   : ${voucherKp.publicKeyHex.slice(0, 16)}… (kept locally)`);
-  log(`   Contract      : ${contractId}${opts.contractId ? ' (pinned)' : ' (from server; pin with --contract)'}`);
+  if (opts.protocol === 'mpp') {
+    log(`   Protocol      : MPP channel mode (one-way-channel via factory ${mppFactoryId})`);
+  } else {
+    log(`   Contract      : ${contractId}${opts.contractId ? ' (pinned)' : ' (from server; pin with --contract)'}`);
+  }
   log(`   Quoted price  : ${pricePerChunkStroops} stroops per chunk, cap ${opts.deposit} ${opts.asset}`);
 
   let channel: OpenedChannel;
+  let expectedChannel: string = contractId;
 
   if (useLive) {
     if (!opts.buyerSecret && opts.fund && opts.asset === 'XLM') {
@@ -280,6 +303,7 @@ async function run(): Promise<void> {
         depositAmount: opts.deposit,
         buyerAddress: buyerStellarKp.publicKey(),
         buyerPublicKeyHex: voucherKp.publicKeyHex,
+        protocol: opts.protocol,
       }),
     });
     if (!prepRes.ok) {
@@ -292,16 +316,25 @@ async function run(): Promise<void> {
     };
 
     // Refuse to sign unless the transaction does exactly what we asked for.
-    const tx = assertOpenTransaction({
+    const expect = {
       unsignedXdr: prepared.unsignedXdr,
       networkPassphrase: health.networkPassphrase,
-      contractId,
       buyerAddress: buyerStellarKp.publicKey(),
       providerAddress,
       tokenAddress: TESTNET_SAC[opts.asset],
       depositStroops: BigInt(Math.round(opts.deposit * 10_000_000)),
       voucherPublicKeyHex: voucherKp.publicKeyHex,
-    });
+    };
+    let tx;
+    if (opts.protocol === 'mpp') {
+      await assertFactoryWasmHash({ rpcUrl, networkPassphrase: health.networkPassphrase, factoryId: mppFactoryId });
+      const checked = assertMppOpenTransaction({ ...expect, factoryId: mppFactoryId });
+      tx = checked.tx;
+      expectedChannel = checked.channelAddress;
+      log(`   Factory code   : reference one-way-channel wasm verified on-chain`);
+    } else {
+      tx = assertOpenTransaction({ ...expect, contractId });
+    }
     tx.sign(buyerStellarKp);
     log('   Open transaction checked locally (contract, args, fee, authorizations).');
 
@@ -328,6 +361,7 @@ async function run(): Promise<void> {
         buyerAddress: buyerStellarKp.publicKey(),
         buyerPublicKeyHex: voucherKp.publicKeyHex,
         forceSandbox: true,
+        protocol: opts.protocol,
       }),
     });
     if (!openRes.ok) {
@@ -342,15 +376,18 @@ async function run(): Promise<void> {
   }
   log(`   Expiry Ledger : #${channel.expiryLedger}\n`);
 
-  if (channel.contractId !== contractId) {
-    throw new Error(`Server registered the channel on ${channel.contractId}, expected ${contractId}.`);
+  if (useLive && channel.contractId !== expectedChannel) {
+    throw new Error(`Server registered the channel on ${channel.contractId}, expected ${expectedChannel}.`);
   }
+  if (opts.protocol === 'mpp') log(`   MPP channel    : ${channel.contractId}`);
   const guard = new SpendGuard({
     networkPassphrase: health.networkPassphrase,
-    contractId,
+    // The commitment binds the contract that holds the funds: the PayPulse contract, or the MPP channel.
+    contractId: useLive ? expectedChannel : channel.contractId,
     onChainChannelId: BigInt(channel.onChainChannelId),
     depositStroops: BigInt(channel.depositStroops),
     pricePerChunkStroops,
+    protocol: opts.protocol,
   });
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -389,13 +426,25 @@ async function run(): Promise<void> {
     const vRes = await fetch(`${opts.url}/api/channel/voucher`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        channelId: channel.channelId,
-        nonce: challenge.nextNonce,
-        amountStroops: challenge.amountStroops,
-        signatureHex,
-        tokenCount: challenge.tokenCount,
-      }),
+      body: JSON.stringify(
+        opts.protocol === 'mpp'
+          ? {
+              // MPP `stellar`/`channel` credential payload.
+              channelId: channel.channelId,
+              nonce: approved.nonce,
+              tokenCount: challenge.tokenCount,
+              credential: {
+                payload: { action: 'voucher', amount: approved.amount.toString(), signature: signatureHex },
+              },
+            }
+          : {
+              channelId: channel.channelId,
+              nonce: approved.nonce,
+              amountStroops: approved.amount.toString(),
+              signatureHex,
+              tokenCount: challenge.tokenCount,
+            },
+      ),
     });
     if (!vRes.ok) {
       throw new Error(`POST /api/channel/voucher failed: ${await vRes.text()}`);

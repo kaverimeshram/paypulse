@@ -22,6 +22,7 @@ import {
 import { getLlmRuntimeInfo } from './demoLlm.js';
 import {
   ESTIMATED_TX_FEE_UNITS,
+  deriveReceiptDigest,
   getConfiguredProviderPublicKey,
   getContractId,
   getSimulatedCurrentLedger,
@@ -33,8 +34,17 @@ import {
   submitSignedOpenChannelXdr,
   submitTimeoutTransaction,
 } from './stellar.js';
+import {
+  buildMppChallenge,
+  buildMppCommitment,
+  closeMppChannel,
+  getMppFactoryId,
+  prepareMppOpenTransaction,
+  submitSignedMppOpen,
+} from './mpp.js';
 import type {
   AssetSymbol,
+  ChannelProtocol,
   BillingBasis,
   ChannelState,
   SettlementReceipt,
@@ -74,6 +84,9 @@ function newAccessToken(): { token: string; hash: string } {
 
 interface PendingOpenDraft {
   draftId: string;
+  protocol: ChannelProtocol;
+  /** MPP mode only. */
+  mpp: { factoryId: string; channelAddress: string; saltHex: string } | null;
   asset: AssetSymbol;
   buyerAddress: string;
   buyerPublicKeyHex: string;
@@ -109,13 +122,13 @@ export class ChannelStore {
   private readonly providerKeypair: Ed25519Keypair;
   private readonly providerAddress: string;
   private readonly networkId: Buffer;
+  private readonly networkPassphrase: string;
   private readonly persistPath: string | null;
   private nextOnChainId = 1n;
 
   constructor(options?: { persistPath?: string | null }) {
-    this.networkId = computeNetworkId(
-      process.env.STELLAR_NETWORK_PASSPHRASE ?? STELLAR_TESTNET_PASSPHRASE,
-    );
+    this.networkPassphrase = process.env.STELLAR_NETWORK_PASSPHRASE ?? STELLAR_TESTNET_PASSPHRASE;
+    this.networkId = computeNetworkId(this.networkPassphrase);
     const providerSeed = process.env.PROVIDER_ED25519_SEED_HEX;
     this.providerKeypair = providerSeed
       ? keypairFromSeedHex(providerSeed)
@@ -152,6 +165,8 @@ export class ChannelStore {
           item.state.status = 'frozen';
           item.state.frozenAt = item.state.frozenAt ?? new Date().toISOString();
         }
+        item.state.protocol = item.state.protocol ?? 'paypulse';
+        item.state.factoryId = item.state.factoryId ?? null;
         this.channels.set(item.state.channelId, {
           state: item.state,
           buyerKeypair: null,
@@ -243,8 +258,12 @@ export class ChannelStore {
     buyerAddress: string;
     buyerPublicKeyHex: string;
     expiryOffsetLedgers?: number;
+    protocol?: ChannelProtocol;
   }): Promise<{
     draftId: string;
+    protocol: ChannelProtocol;
+    factoryId: string | null;
+    channelAddress: string | null;
     unsignedXdr: string;
     buyerAddress: string;
     providerAddress: string;
@@ -269,19 +288,43 @@ export class ChannelStore {
     const buyerVoucherPubKeyRaw = this.parseBuyerPubKeyHex(input.buyerPublicKeyHex);
     const expiryOffset = Math.max(20, Math.floor(input.expiryOffsetLedgers ?? 1_000));
 
-    const prepared = await prepareOpenChannelTransaction({
-      buyerAddress: input.buyerAddress,
-      assetSymbol: assetConfig.symbol,
-      tokenAddress: assetConfig.sacAddress,
-      depositStroops: depositStroopsBig,
-      expiryOffsetLedgers: expiryOffset,
-      buyerVoucherPubKeyRaw,
-    });
+    const protocol: ChannelProtocol = input.protocol ?? 'paypulse';
+    let mpp: PendingOpenDraft['mpp'] = null;
+    let prepared: {
+      unsignedXdr: string;
+      buyerAddress: string;
+      providerAddress: string;
+      contractId: string;
+      expiryLedger: number;
+      networkPassphrase: string;
+    };
+    if (protocol === 'mpp') {
+      const m = await prepareMppOpenTransaction({
+        buyerAddress: input.buyerAddress,
+        assetSymbol: assetConfig.symbol,
+        tokenAddress: assetConfig.sacAddress,
+        depositStroops: depositStroopsBig,
+        buyerVoucherPubKeyRaw,
+      });
+      mpp = { factoryId: m.factoryId, channelAddress: m.channelAddress, saltHex: m.saltHex };
+      prepared = { ...m, contractId: m.channelAddress };
+    } else {
+      prepared = await prepareOpenChannelTransaction({
+        buyerAddress: input.buyerAddress,
+        assetSymbol: assetConfig.symbol,
+        tokenAddress: assetConfig.sacAddress,
+        depositStroops: depositStroopsBig,
+        expiryOffsetLedgers: expiryOffset,
+        buyerVoucherPubKeyRaw,
+      });
+    }
 
     this.pruneDrafts();
     const draftId = `draft_${crypto.randomBytes(12).toString('hex')}`;
     this.drafts.set(draftId, {
       draftId,
+      protocol,
+      mpp,
       asset: assetConfig.symbol,
       buyerAddress: prepared.buyerAddress,
       buyerPublicKeyHex: buyerVoucherPubKeyRaw.toString('hex'),
@@ -296,6 +339,9 @@ export class ChannelStore {
 
     return {
       draftId,
+      protocol,
+      factoryId: mpp?.factoryId ?? null,
+      channelAddress: mpp?.channelAddress ?? null,
       unsignedXdr: prepared.unsignedXdr,
       buyerAddress: prepared.buyerAddress,
       providerAddress: prepared.providerAddress,
@@ -322,26 +368,61 @@ export class ChannelStore {
       throw new Error(`Open channel draft "${input.draftId}" not found or expired.`);
     }
 
-    const liveOpen = await submitSignedOpenChannelXdr({
-      signedXdr: input.signedXdr,
-      assetSymbol: draft.asset,
-      buyerAddress: draft.buyerAddress,
-      providerAddress: draft.providerAddress,
-      tokenAddress: draft.tokenAddress,
-      contractId: draft.contractId,
-      expiryLedger: draft.expiryLedger,
-      depositStroops: draft.depositStroopsBig,
-      buyerPublicKeyHex: draft.buyerPublicKeyHex,
-    });
+    let liveOpen: {
+      onChainChannelId: bigint;
+      buyerAddress: string;
+      providerAddress: string;
+      contractId: string;
+      expiryLedger: number;
+      txHash: string;
+      explorerUrl: string;
+    };
+    if (draft.protocol === 'mpp' && draft.mpp) {
+      const opened = await submitSignedMppOpen({
+        signedXdr: input.signedXdr,
+        draft: {
+          buyerAddress: draft.buyerAddress,
+          factoryId: draft.mpp.factoryId,
+          saltHex: draft.mpp.saltHex,
+          buyerPublicKeyHex: draft.buyerPublicKeyHex,
+          depositStroops: draft.depositStroopsBig,
+          channelAddress: draft.mpp.channelAddress,
+        },
+      });
+      liveOpen = {
+        onChainChannelId: 0n,
+        buyerAddress: draft.buyerAddress,
+        providerAddress: draft.providerAddress,
+        contractId: opened.channelAddress,
+        expiryLedger: draft.expiryLedger,
+        txHash: opened.txHash,
+        explorerUrl: opened.explorerUrl,
+      };
+    } else {
+      liveOpen = await submitSignedOpenChannelXdr({
+        signedXdr: input.signedXdr,
+        assetSymbol: draft.asset,
+        buyerAddress: draft.buyerAddress,
+        providerAddress: draft.providerAddress,
+        tokenAddress: draft.tokenAddress,
+        contractId: draft.contractId,
+        expiryLedger: draft.expiryLedger,
+        depositStroops: draft.depositStroopsBig,
+        buyerPublicKeyHex: draft.buyerPublicKeyHex,
+      });
+    }
 
     this.drafts.delete(input.draftId);
     const runtime = getLlmRuntimeInfo();
     const access = newAccessToken();
     const shortRand = crypto.randomBytes(4).toString('hex');
-    const channelId = `pp_${draft.asset.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
+    const idPart = draft.protocol === 'mpp' ? `mpp_${liveOpen.contractId.slice(0, 6).toLowerCase()}` : liveOpen.onChainChannelId.toString();
+    const channelId = `pp_${draft.asset.toLowerCase()}_${idPart}_${shortRand}`;
 
     const state: ChannelState = {
       channelId,
+      protocol: draft.protocol,
+      factoryId: draft.mpp?.factoryId ?? null,
       onChainChannelId: liveOpen.onChainChannelId.toString(),
       asset: draft.asset,
       buyerAddress: liveOpen.buyerAddress,
@@ -412,9 +493,11 @@ export class ChannelStore {
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
     forceSandbox?: boolean;
+    protocol?: ChannelProtocol;
   }): Promise<OpenedChannel> {
-    if (input.forceSandbox || !isLiveTestnetConfigured()) {
-      return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) });
+    if (input.forceSandbox || !isLiveTestnetConfigured() || input.protocol === 'mpp') {
+      // Live MPP channels are always opened client-side via prepare-open/submit-open.
+      return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) || input.protocol === 'mpp' });
     }
 
     const assetConfig = getAssetConfig(input.asset ?? 'XLM');
@@ -463,6 +546,8 @@ export class ChannelStore {
 
     const state: ChannelState = {
       channelId,
+      protocol: 'paypulse',
+      factoryId: null,
       onChainChannelId: liveOpen.onChainChannelId.toString(),
       asset: assetConfig.symbol as AssetSymbol,
       buyerAddress: liveOpen.buyerAddress,
@@ -529,7 +614,9 @@ export class ChannelStore {
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
     forceSandbox?: boolean;
+    protocol?: ChannelProtocol;
   }): OpenedChannel {
+    const protocol: ChannelProtocol = input.protocol ?? 'paypulse';
     const assetConfig = getAssetConfig(input.asset ?? 'XLM');
     const depositAmount = Number(input.depositAmount ?? (assetConfig.symbol === 'XLM' ? 0.5 : 0.05));
     if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
@@ -568,13 +655,16 @@ export class ChannelStore {
 
     const state: ChannelState = {
       channelId,
+      protocol,
+      // Sandbox MPP channels use the factory address as a stand-in channel address.
+      factoryId: protocol === 'mpp' ? getMppFactoryId() : null,
       onChainChannelId: onChainChannelIdBig.toString(),
       asset: assetConfig.symbol as AssetSymbol,
       buyerAddress,
       buyerPublicKeyHex: buyerPublicKeyRaw.toString('hex'),
       providerAddress: this.getProviderAddress(),
       tokenAddress: assetConfig.sacAddress,
-      contractId: getContractId(),
+      contractId: protocol === 'mpp' ? getMppFactoryId() : getContractId(),
       network: 'stellar-testnet',
       mode: input.forceSandbox ? 'testnet-sandbox' : getStellarMode(),
       nonCustodial,
@@ -752,18 +842,13 @@ export class ChannelStore {
     if (rec.state.tokenCount % VOUCHER_INTERVAL_TOKENS === 0) {
       if (rec.state.nonCustodial) {
         const nextNonce = rec.nonce + 1;
-        const msg = buildVoucherMessage({
-          networkId: rec.networkId,
-          contractId: rec.state.contractId,
-          onChainChannelId: rec.onChainChannelIdBig,
-          amountStroops: rec.spentStroopsBig,
-          nonce: BigInt(nextNonce),
-        });
+        const msg = this.commitmentBytes(rec, rec.spentStroopsBig, BigInt(nextNonce));
         needsClientVoucher = {
           nextNonce,
           amountStroops: rec.spentStroopsBig.toString(),
           messageHex: msg.toString('hex'),
           tokenCount: rec.state.tokenCount,
+          ...this.mppChallengeFor(rec, nextNonce),
         };
       } else {
         voucher = this.emitServerTestVoucher(rec);
@@ -773,18 +858,13 @@ export class ChannelStore {
     const exhausted = remainingStroopsBig < assetConfig.pricePerTokenStroops;
     if (exhausted && rec.state.nonCustodial && !needsClientVoucher && rec.spentStroopsBig > rec.acknowledgedStroopsBig) {
       const nextNonce = rec.nonce + 1;
-      const msg = buildVoucherMessage({
-        networkId: rec.networkId,
-        contractId: rec.state.contractId,
-        onChainChannelId: rec.onChainChannelIdBig,
-        amountStroops: rec.spentStroopsBig,
-        nonce: BigInt(nextNonce),
-      });
+      const msg = this.commitmentBytes(rec, rec.spentStroopsBig, BigInt(nextNonce));
       needsClientVoucher = {
         nextNonce,
         amountStroops: rec.spentStroopsBig.toString(),
         messageHex: msg.toString('hex'),
         tokenCount: rec.state.tokenCount,
+        ...this.mppChallengeFor(rec, nextNonce),
       };
     }
 
@@ -813,18 +893,13 @@ export class ChannelStore {
   } {
     const rec = this.requireRecord(channelId);
     const nextNonce = rec.nonce + 1;
-    const msg = buildVoucherMessage({
-      networkId: rec.networkId,
-      contractId: rec.state.contractId,
-      onChainChannelId: rec.onChainChannelIdBig,
-      amountStroops: rec.spentStroopsBig,
-      nonce: BigInt(nextNonce),
-    });
+    const msg = this.commitmentBytes(rec, rec.spentStroopsBig, BigInt(nextNonce));
     return {
       nextNonce,
       amountStroops: rec.spentStroopsBig.toString(),
       messageHex: msg.toString('hex'),
       tokenCount: rec.state.tokenCount,
+      ...this.mppChallengeFor(rec, nextNonce),
     };
   }
 
@@ -856,13 +931,7 @@ export class ChannelStore {
       throw new Error(`Voucher amount must be monotonic (>= ${rec.acknowledgedStroopsBig}).`);
     }
 
-    const canonicalMessage = buildVoucherMessage({
-      networkId: rec.networkId,
-      contractId: rec.state.contractId,
-      onChainChannelId: rec.onChainChannelIdBig,
-      amountStroops: amountStroopsBig,
-      nonce: BigInt(nonce),
-    });
+    const canonicalMessage = this.commitmentBytes(rec, amountStroopsBig, BigInt(nonce));
     const messageHex = canonicalMessage.toString('hex');
     const signatureHex = input.signatureHex.trim().replace(/^0x/, '');
 
@@ -1104,12 +1173,27 @@ export class ChannelStore {
     }
 
     const refundedStroopsBig = rec.depositStroopsBig - earnedStroopsBig;
-    const tx = await submitSettlementTransaction(
-      rec.state,
-      finalVoucher.nonce,
-      earnedStroopsBig.toString(),
-      finalVoucher.signatureHex,
-    );
+    const tx =
+      rec.state.protocol === 'mpp' && rec.state.mode === 'testnet-live'
+        ? {
+            ...(await closeMppChannel({
+              channelAddress: rec.state.contractId,
+              amountStroops: earnedStroopsBig,
+              signatureHex: finalVoucher.signatureHex,
+            })),
+            receiptDigest: deriveReceiptDigest({
+              channelId: rec.state.channelId,
+              finalNonce: finalVoucher.nonce,
+              earnedStroops: earnedStroopsBig.toString(),
+              signatureHex: finalVoucher.signatureHex,
+            }),
+          }
+        : await submitSettlementTransaction(
+            rec.state,
+            finalVoucher.nonce,
+            earnedStroopsBig.toString(),
+            finalVoucher.signatureHex,
+          );
 
     rec.state.status = 'settled';
     rec.state.settledAt = new Date().toISOString();
@@ -1144,6 +1228,11 @@ export class ChannelStore {
       };
     }
 
+    if (rec.state.protocol === 'mpp' && rec.state.mode === 'testnet-live') {
+      throw new Error(
+        'MPP one-way-channels refund through the buyer: call close_start, wait refund_waiting_period ledgers, then refund (both need the buyer’s signature).',
+      );
+    }
     const result = await submitTimeoutTransaction(rec.state);
     rec.state.status = 'timeout';
     rec.state.txHash = result.txHash;
@@ -1246,6 +1335,37 @@ export class ChannelStore {
     return stroops > rec.depositStroopsBig ? rec.depositStroopsBig : stroops;
   }
 
+  /** For MPP channels, the same request as an MPP `stellar`/`channel` challenge. */
+  private mppChallengeFor(rec: InternalChannelRecord, nonce: number): { mpp?: ReturnType<typeof buildMppChallenge> } {
+    if (rec.state.protocol !== 'mpp') return {};
+    return {
+      mpp: buildMppChallenge({
+        channelAddress: rec.state.contractId,
+        incrementStroops: rec.spentStroopsBig - rec.acknowledgedStroopsBig,
+        cumulativeStroops: rec.spentStroopsBig,
+        reference: `${rec.state.channelId}:${nonce}`,
+      }),
+    };
+  }
+
+  /** The bytes the buyer signs: PAYPULSE_V2 on the PayPulse contract, the MPP commitment on a one-way-channel. */
+  private commitmentBytes(rec: InternalChannelRecord, amount: bigint, nonce: bigint): Buffer {
+    if (rec.state.protocol === 'mpp') {
+      return buildMppCommitment({
+        networkPassphrase: this.networkPassphrase,
+        channelAddress: rec.state.contractId,
+        amount,
+      });
+    }
+    return buildVoucherMessage({
+      networkId: rec.networkId,
+      contractId: rec.state.contractId,
+      onChainChannelId: rec.onChainChannelIdBig,
+      amountStroops: amount,
+      nonce,
+    });
+  }
+
   private emitServerTestVoucher(rec: InternalChannelRecord): SignedVoucher {
     if (!rec.buyerKeypair) {
       throw new Error('Cannot server-sign voucher for a non-custodial channel.');
@@ -1254,13 +1374,7 @@ export class ChannelStore {
     const deltaTokens = rec.state.tokenCount - rec.lastVoucherTokenCount;
     rec.lastVoucherTokenCount = rec.state.tokenCount;
 
-    const message = buildVoucherMessage({
-      networkId: rec.networkId,
-      contractId: rec.state.contractId,
-      onChainChannelId: rec.onChainChannelIdBig,
-      amountStroops: rec.spentStroopsBig,
-      nonce: BigInt(rec.nonce),
-    });
+    const message = this.commitmentBytes(rec, rec.spentStroopsBig, BigInt(rec.nonce));
 
     const signature = signVoucherPayload(rec.buyerKeypair.privateKey, message);
     const messageHex = message.toString('hex');

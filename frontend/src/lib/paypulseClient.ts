@@ -10,14 +10,24 @@
  *   actually received at the price quoted at open, and never more than its deposit.
  */
 import {
+  Account,
   Address,
+  Contract,
   Operation,
   Transaction,
   TransactionBuilder,
   hash,
+  nativeToScVal,
+  rpc,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
+
+export type ChannelProtocol = 'paypulse' | 'mpp';
+
+/** Reference build of stellar-experimental/one-way-channel @ 25dea1b (MPP channel mode). */
+export const REFERENCE_CHANNEL_WASM_HASH = 'c904ebc0808081357869657a05b594f75c0b31304b074513fd4dd30666438b04';
+export const TESTNET_MPP_FACTORY_ID = 'CDU6FQNPABNAAFKYZNZVRVNTWUOIDQXW52DN4LOMDOP3K62P3OSGXPX4';
 
 export const COMMITMENT_PREFIX = 'PAYPULSE_V2';
 export const COMMITMENT_LENGTH = 115;
@@ -95,6 +105,25 @@ export function buildCommitmentMessage(params: {
   return msg;
 }
 
+/**
+ * The MPP commitment: `{amount, channel, domain: "chancmmt", network}` as ScVal map XDR,
+ * byte-identical to `prepare_commitment(amount)` on a one-way-channel. Built locally,
+ * so no RPC simulation is needed per commitment while streaming.
+ */
+export function buildMppCommitment(params: {
+  networkPassphrase: string;
+  channelAddress: string;
+  amount: bigint;
+}): Uint8Array {
+  const value = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('amount'), val: nativeToScVal(params.amount, { type: 'i128' }) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('channel'), val: new Address(params.channelAddress).toScVal() }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('domain'), val: xdr.ScVal.scvSymbol('chancmmt') }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('network'), val: xdr.ScVal.scvBytes(hash(params.networkPassphrase)) }),
+  ]);
+  return new Uint8Array(value.toXDR());
+}
+
 export interface CommitmentChallenge {
   nextNonce: number;
   amountStroops: string;
@@ -117,6 +146,7 @@ export class SpendGuard {
       onChainChannelId: bigint;
       depositStroops: bigint;
       pricePerChunkStroops: bigint;
+      protocol?: ChannelProtocol;
     },
   ) {
     if (ctx.pricePerChunkStroops <= 0n) throw new GuardError('Quoted price must be positive.');
@@ -156,13 +186,20 @@ export class SpendGuard {
           `(${this.maxOwedStroops} stroops) were received.`,
       );
     }
-    const message = buildCommitmentMessage({
-      networkPassphrase: this.ctx.networkPassphrase,
-      contractId: this.ctx.contractId,
-      onChainChannelId: this.ctx.onChainChannelId,
-      cumulativeAmount: amount,
-      nonce: BigInt(nonce),
-    });
+    const message =
+      this.ctx.protocol === 'mpp'
+        ? buildMppCommitment({
+            networkPassphrase: this.ctx.networkPassphrase,
+            channelAddress: this.ctx.contractId,
+            amount,
+          })
+        : buildCommitmentMessage({
+            networkPassphrase: this.ctx.networkPassphrase,
+            contractId: this.ctx.contractId,
+            onChainChannelId: this.ctx.onChainChannelId,
+            cumulativeAmount: amount,
+            nonce: BigInt(nonce),
+          });
     if (challenge.messageHex && challenge.messageHex.toLowerCase() !== bytesToHex(message)) {
       throw new GuardError('Refusing commitment: server-supplied bytes differ from the locally built message.');
     }
@@ -279,4 +316,100 @@ export function assertOpenTransaction(params: {
     }
   }
   return tx;
+}
+
+/**
+ * MPP mode: checks the unsigned `factory.open(...)` before signing. The only
+ * authorizations it may grant are factory.open -> new channel __constructor ->
+ * one token transfer of exactly the deposit from the buyer into that channel.
+ * Returns the channel address the transaction will create.
+ */
+export function assertMppOpenTransaction(params: {
+  unsignedXdr: string;
+  networkPassphrase: string;
+  factoryId: string;
+  buyerAddress: string;
+  providerAddress: string;
+  tokenAddress: string;
+  depositStroops: bigint;
+  voucherPublicKeyHex: string;
+  maxFeeStroops?: bigint;
+}): { tx: Transaction; channelAddress: string } {
+  const tx = TransactionBuilder.fromXDR(params.unsignedXdr, params.networkPassphrase);
+  if (!(tx instanceof Transaction)) throw new GuardError('Fee-bump transactions are not accepted.');
+  if (tx.source !== params.buyerAddress) throw new GuardError('Transaction source is not the buyer.');
+  const maxFee = params.maxFeeStroops ?? DEFAULT_MAX_OPEN_FEE_STROOPS;
+  if (BigInt(tx.fee) > maxFee) throw new GuardError(`Fee ${tx.fee} stroops exceeds the ${maxFee} cap.`);
+  if (tx.operations.length !== 1) throw new GuardError('Expected exactly one operation.');
+  const op = tx.operations[0] as Operation.InvokeHostFunction;
+  if (op.type !== 'invokeHostFunction' || unionName(op.func) !== 'hostFunctionTypeInvokeContract') {
+    throw new GuardError('Transaction must be a single contract call.');
+  }
+  if (op.source && op.source !== params.buyerAddress) throw new GuardError('Operation source is not the buyer.');
+
+  const call = readCall(field(op.func, 'invokeContract'));
+  if (call.contract !== params.factoryId) throw new GuardError(`Transaction targets ${call.contract}, not the MPP factory.`);
+  if (call.fn !== 'open') throw new GuardError(`Transaction calls ${call.fn}, expected open.`);
+  const a = call.args;
+  if (a.length !== 7) throw new GuardError(`Expected 7 arguments to open, got ${a.length}.`);
+  const pk = bytesToHex(new Uint8Array(scValToNative(a[3]) as Uint8Array));
+  if (addressOf(a[1]) !== params.tokenAddress) throw new GuardError('Token argument mismatch.');
+  if (addressOf(a[2]) !== params.buyerAddress) throw new GuardError('Funder argument mismatch.');
+  if (pk !== params.voucherPublicKeyHex.toLowerCase().replace(/^0x/, '')) throw new GuardError('Commitment key mismatch.');
+  if (addressOf(a[4]) !== params.providerAddress) throw new GuardError('Recipient argument mismatch.');
+  if (BigInt(scValToNative(a[5]) as bigint) !== params.depositStroops) throw new GuardError('Deposit argument mismatch.');
+  if (Number(scValToNative(a[6])) < 100) throw new GuardError('Refund waiting period is too short.');
+
+  const entries = (op.auth ?? []) as Loose[];
+  if (entries.length !== 1) throw new GuardError(`Expected one authorization, got ${entries.length}.`);
+  const root = field(entries[0], 'rootInvocation');
+  const rootCall = contractCallOf(field(root, 'function'));
+  if (!rootCall || rootCall.contract !== params.factoryId || rootCall.fn !== 'open') {
+    throw new GuardError('Authorization root is not factory.open.');
+  }
+  const subs = (field(root, 'subInvocations') ?? []) as Loose[];
+  const ctor = subs.length === 1 ? contractCallOf(field(subs[0], 'function')) : null;
+  if (!ctor || ctor.fn !== '__constructor') throw new GuardError('Expected exactly the new channel constructor.');
+  const channelAddress = ctor.contract;
+  const transfers = (field(subs[0], 'subInvocations') ?? []) as Loose[];
+  const t = transfers.length === 1 ? contractCallOf(field(transfers[0], 'function')) : null;
+  const ok =
+    t !== null &&
+    t.contract === params.tokenAddress &&
+    t.fn === 'transfer' &&
+    t.args.length === 3 &&
+    addressOf(t.args[0]) === params.buyerAddress &&
+    addressOf(t.args[1]) === channelAddress &&
+    BigInt(scValToNative(t.args[2]) as bigint) === params.depositStroops &&
+    (field(transfers[0], 'subInvocations') ?? []).length === 0;
+  if (!ok) throw new GuardError('Authorization moves funds other than the deposit into the new channel.');
+  return { tx, channelAddress };
+}
+
+/**
+ * MPP mode: reads the factory's `wasm_hash()` and refuses if it is not the reference
+ * one-way-channel build, so the factory admin cannot swap in different channel code.
+ */
+export async function assertFactoryWasmHash(params: {
+  rpcUrl: string;
+  networkPassphrase: string;
+  factoryId: string;
+  expectedHash?: string;
+}): Promise<void> {
+  const server = new rpc.Server(params.rpcUrl);
+  const sim = await server.simulateTransaction(
+    new TransactionBuilder(new Account('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', '0'), {
+      fee: '100',
+      networkPassphrase: params.networkPassphrase,
+    })
+      .addOperation(new Contract(params.factoryId).call('wasm_hash'))
+      .setTimeout(30)
+      .build(),
+  );
+  if (rpc.Api.isSimulationError(sim) || !sim.result?.retval) {
+    throw new GuardError('Could not read the MPP factory wasm hash.');
+  }
+  const got = bytesToHex(new Uint8Array(scValToNative(sim.result.retval) as Uint8Array));
+  const expected = params.expectedHash ?? REFERENCE_CHANNEL_WASM_HASH;
+  if (got !== expected) throw new GuardError(`Factory deploys channel code ${got}, expected reference ${expected}.`);
 }
