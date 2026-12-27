@@ -207,7 +207,7 @@ export function StreamWorkspace({
                 : 'border-white/10 text-slate-400'
             }`}
           >
-            {llmSource === 'upstream' ? `Live LLM (${llmModel})` : 'Simulator (no LLM key)'}
+            {llmSource === 'upstream' ? `Live LLM (${llmModel})` : 'No AI model connected'}
           </span>
         </div>
 
@@ -285,6 +285,11 @@ export function StreamWorkspace({
 
       {/* Prompt input */}
       <div className="space-y-2">
+      {llmSource !== 'upstream' && (
+        <p role="status" className="rounded-lg border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2 text-xs leading-5 text-amber-100">
+          No AI model is connected to this server, so answers are placeholder text and won't reflect your question. Payments, signing and settlement still run for real. To enable real answers, set <code className="font-mono">OPENAI_API_KEY</code> on the server.
+        </p>
+      )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="prompt-input" className="text-xs font-medium text-slate-300">
             Prompt

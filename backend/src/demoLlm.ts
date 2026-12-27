@@ -34,76 +34,19 @@ export function getLlmRuntimeInfo(): LlmRuntimeInfo {
   };
 }
 
-const CANNED_RESPONSES: Array<{ match: RegExp; text: string }> = [
-  {
-    match: /voucher|interval|nonce|signature|stellar|soroban|channel|payment|paypulse/i,
-    text: `PayPulse turns Stellar Soroban payment channels into a non-custodial metering rail for streamed AI inference.
-
-Instead of pre-buying $20 API credit packs—or submitting an on-chain transaction for every chunk—the buyer locks a bounded USDC or XLM float inside a Soroban PaymentChannel contract and keeps their Ed25519 voucher signing key on the client.
-
-How each session reconciles off-chain usage with on-chain settlement:
-
-1. Client-Signed Escrow — The buyer signs \`open_channel_with_key(buyer, provider, token, deposit, expiry, buyer_pubkey)\`, locking funds on Stellar Testnet and binding their 32-byte Ed25519 public key.
-2. Backpressure-Gated Metering — As chunks stream every 60–120ms, the buyer signs rolling 115-byte \`PAYPULSE_V2\` vouchers every 5 chunks (\`PAYPULSE_V1 || network_id || channel_id || amount_stroops || nonce\`). If the client stops signing, the proxy halts delivery.
-3. Instant Circuit Breaker — Pressing **Stop stream** aborts generation on the spot and seals the highest-nonce client voucher.
-4. Atomic Settlement — \`close_cooperative\` verifies the highest-nonce Ed25519 signature via Soroban host crypto (\`env.crypto().ed25519_verify\`), pays the provider what was earned, and refunds every remaining stroop to the buyer in **1 transaction**.`,
-  },
-  {
-    match: /code|rust|contract|typescript|api|implement|build|trace/i,
-    text: `Here is the exact settlement pattern used by PayPulse's Soroban contract to guarantee atomic payout and refund safety:
-
-\`\`\`rust
-pub fn close_cooperative(
-    env: Env,
-    channel_id: u64,
-    final_amount: i128,
-    nonce: u64,
-    buyer_sig: BytesN<64>,
-) -> Result<(i128, i128), Error> {
-    // 1. Validate open channel state, deposit cap, and monotonic nonce > channel.nonce.
-    // 2. Verify buyer's Ed25519 signature over PAYPULSE_V2 || network_id || contract || id || amount || nonce.
-    // 3. Apply state transition BEFORE external SAC transfers (CEI pattern).
-    // 4. Transfer final_amount -> provider, and (deposit - final_amount) -> buyer.
-}
-\`\`\`
-
-Why this architecture works cleanly for autonomous AI agents:
-- **Zero-trust replay protection**: Each rolling micro-voucher strictly increments \`nonce\`, and \`network_id\` binds every signature to Stellar Testnet so vouchers cannot be replayed across networks.
-- **7-decimal stroop accounting**: Stellar Asset Contracts natively use 7 decimal places (1 stroop = 0.0000001 units), allowing exact micro-accounting without rounding hacks.
-- **Permissionless timeout recovery**: If the provider disappears before settling, \`close_timeout(channel_id)\` refunds 100% of the escrowed float back to the buyer after \`expiry_ledger\`.`,
-  },
-  {
-    match: /agent|autonomous|cli|budget|economy|machine|future/i,
-    text: `Autonomous agents hit a wall under human SaaS billing. A research agent calling specialist models for 200 tokens each should not manage credit cards, API subscriptions, or stranded prepaid balances.
-
-With PayPulse over Stellar payment channels, an agent runs the full economic loop without trusting the proxy with its keys:
-
-- **Inspect** the provider's \`HTTP 402\` challenge rate and supported Stellar assets (\`XLM\`, \`USDC\`).
-- **Escrow** a bounded-risk channel float on-chain (for example, $0.05 USDC or 0.50 XLM).
-- **Stream & Sign** rolling client-side Ed25519 commitments every 5 chunks as tokens arrive.
-- **Reconcile** delivered chunks against provider usage metadata and the latest verified voucher.
-- **Settle** once on-chain—turning N streaming commitments into **1 atomic Stellar transaction** with instant unspent refund.`,
-  },
-];
-
-const DEFAULT_FALLBACK_BODY = `PayPulse is streaming this response in **Simulator Mode** (no upstream LLM API key configured) while enforcing real Ed25519 micro-voucher metering.
-
-- **Client-Signed Authorization**: Every 5 streamed chunks require a fresh 115-byte \`PAYPULSE_V2\` commitment signed locally by the buyer's Ed25519 key.
-- **Stream Cutoff Enforcement**: If voucher signatures stop arriving—or when you click **Stop stream**—delivery halts immediately so un-authorized chunks are never served.
-- **Usage Reconciliation**: The final settlement receipt distinguishes simulator chunks from upstream provider-reported \`usage\` tokens when connected to Groq, Gemini, OpenRouter, or OpenAI.`;
-
+/**
+ * Simulator text used only when no upstream LLM key is configured. It never
+ * pretends to answer the question: it says no model is connected, echoes the
+ * prompt, and streams enough text to exercise metering and settlement.
+ */
 function pickDemoResponse(prompt: string): string {
-  const cleaned = prompt.trim();
-  for (const candidate of CANNED_RESPONSES) {
-    if (candidate.match.test(cleaned)) {
-      return candidate.text;
-    }
-  }
-  const snippet =
-    cleaned.length > 0
-      ? `Regarding "${cleaned.slice(0, 100)}${cleaned.length > 100 ? '…' : ''}":\n\n`
-      : '';
-  return `${snippet}${DEFAULT_FALLBACK_BODY}`;
+  const cleaned = prompt.trim().replace(/\s+/g, ' ');
+  const quoted = cleaned ? `"${cleaned.slice(0, 160)}${cleaned.length > 160 ? '…' : ''}"` : 'your prompt';
+  return `No AI model is connected to this server, so this is placeholder text, not an answer to ${quoted}.
+
+To get real answers, the operator sets OPENAI_API_KEY (a free Groq key works) and restarts the server.
+
+The payment flow below is still real: every 5 chunks your client signs a commitment for exactly the chunks it received, the stream pauses until it does, and Settle pays for these chunks and refunds the rest of your deposit.`;
 }
 
 export function tokenizeText(text: string): string[] {
