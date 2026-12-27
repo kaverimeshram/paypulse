@@ -322,6 +322,8 @@ export function App() {
       abortStream();
       const controller = new AbortController();
       streamAbortRef.current = controller;
+      // Each question gets a fresh answer pane; spend stays cumulative for the channel.
+      setOutputText('');
       setStatus('streaming');
       setAnnouncement('Streaming metered AI response.');
 
