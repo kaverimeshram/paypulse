@@ -118,7 +118,7 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
   npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 40
 ```
 
-**Docker / Railway:** `docker build -t paypulse . && docker run -p 8787:8787 --env-file backend/.env paypulse`. The live demo runs this Dockerfile on Railway, with a volume at `/data` (`PAYPULSE_DATA_DIR=/data`).
+**Docker / Railway:** `docker build -t paypulse . && docker run -p 8787:8787 --env-file backend/.env paypulse`. The live demo runs this Dockerfile on Railway, with a volume at `/data` (`PAYPULSE_DATA_DIR=/data`). Free fallback: `render.yaml` deploys the same Dockerfile on Render's free tier (it sleeps when idle, so the first request is slow, and it has no persistent disk).
 
 **Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (17 tests) · `npm run build`
 

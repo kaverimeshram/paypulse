@@ -1,0 +1,33 @@
+# Render Blueprint: free fallback host for PayPulse (same Dockerfile as Railway).
+# Free tier sleeps after ~15 min idle (first request then takes ~1 min) and has no
+# persistent disk, so channel history resets on restart. Railway is the primary host.
+services:
+  - type: web
+    name: paypulse
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: STELLAR_MODE
+        value: live
+      - key: CONTRACT_ID
+        value: CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX
+      - key: VITE_PAYPULSE_CONTRACT_ID
+        value: CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX
+      - key: PROVIDER_PUBLIC_KEY
+        value: GBD6WVF4Q5CHGORYTBFPFA2N34JP2XSBH3MXL7FFSDC4BQJOFPFENO3R
+      - key: MPP_FACTORY_ID
+        value: CDU6FQNPABNAAFKYZNZVRVNTWUOIDQXW52DN4LOMDOP3K62P3OSGXPX4
+      - key: MPP_CHANNEL_WASM_HASH
+        value: c904ebc0808081357869657a05b594f75c0b31304b074513fd4dd30666438b04
+      - key: OPENAI_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: OPENAI_MODEL
+        value: openai/gpt-oss-20b
+      # Secrets: Render asks for these when the Blueprint is created. Never commit them.
+      - key: PROVIDER_SECRET_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
