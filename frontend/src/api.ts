@@ -9,7 +9,7 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
@@ -56,29 +56,19 @@ export class ApiError extends Error {
   }
 }
 
-export async function openChannel(params: {
-  asset: AssetSymbol;
-  depositAmount: number;
-  forceSandbox?: boolean;
-}): Promise<ChannelState> {
-  const res = await fetch(apiUrl('/api/channel/open'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json()) as {
-    channel?: ChannelState;
-    error?: string;
-    code?: string;
-    asset?: string;
-    buyerAddress?: string;
-    requiredAmount?: number;
-    availableAmount?: number;
-    canFallbackToSandbox?: boolean;
-  };
-  if (!res.ok || !data.channel) {
-    throw new ApiError({
-      message: data.error ?? `Failed to open channel (HTTP ${res.status})`,
+async function parseErrorResponse(res: Response, fallback: string): Promise<ApiError> {
+  try {
+    const data = (await res.json()) as {
+      error?: string;
+      code?: string;
+      asset?: string;
+      buyerAddress?: string;
+      requiredAmount?: number;
+      availableAmount?: number;
+      canFallbackToSandbox?: boolean;
+    };
+    return new ApiError({
+      message: data.error ?? `${fallback} (HTTP ${res.status})`,
       code: data.code,
       asset: data.asset,
       buyerAddress: data.buyerAddress,
@@ -86,7 +76,80 @@ export async function openChannel(params: {
       availableAmount: data.availableAmount,
       canFallbackToSandbox: data.canFallbackToSandbox,
     });
+  } catch {
+    return new ApiError({ message: `${fallback} (HTTP ${res.status})` });
   }
+}
+
+export async function fundViaFriendbot(address: string): Promise<void> {
+  const res = await fetch(apiUrl('/api/testnet/friendbot'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Friendbot funding failed');
+  }
+}
+
+export async function prepareOpenChannel(params: {
+  asset: AssetSymbol;
+  depositAmount: number;
+  buyerAddress: string;
+  buyerPublicKeyHex: string;
+}): Promise<{
+  draftId: string;
+  unsignedXdr: string;
+  networkPassphrase: string;
+  expiryLedger: number;
+}> {
+  const res = await fetch(apiUrl('/api/channel/prepare-open'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to prepare channel open');
+  }
+  return res.json() as Promise<{
+    draftId: string;
+    unsignedXdr: string;
+    networkPassphrase: string;
+    expiryLedger: number;
+  }>;
+}
+
+export async function submitSignedOpen(params: {
+  draftId: string;
+  signedXdr: string;
+}): Promise<ChannelState> {
+  const res = await fetch(apiUrl('/api/channel/submit-open'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to submit signed open transaction');
+  }
+  const data = (await res.json()) as { channel: ChannelState };
+  return data.channel;
+}
+
+export async function openSandboxChannel(params: {
+  asset: AssetSymbol;
+  depositAmount: number;
+  buyerAddress: string;
+  buyerPublicKeyHex: string;
+}): Promise<ChannelState> {
+  const res = await fetch(apiUrl('/api/channel/open'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...params, forceSandbox: true }),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to open sandbox channel');
+  }
+  const data = (await res.json()) as { channel: ChannelState };
   return data.channel;
 }
 
@@ -103,6 +166,42 @@ export function buildStreamUrl(params: {
   return apiUrl(`/api/stream?${qs.toString()}`);
 }
 
+export async function submitClientVoucher(params: {
+  channelId: string;
+  nonce: number;
+  amountStroops: string;
+  signatureHex: string;
+  tokenCount: number;
+}): Promise<{ voucher: SignedVoucher; channel: ChannelState }> {
+  const res = await fetch(apiUrl('/api/channel/voucher'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to verify client voucher');
+  }
+  return res.json() as Promise<{ voucher: SignedVoucher; channel: ChannelState }>;
+}
+
+export async function fetchVoucherChallenge(channelId: string): Promise<{
+  nextNonce: number;
+  amountStroops: string;
+  messageHex: string;
+  tokenCount: number;
+}> {
+  const res = await fetch(apiUrl(`/api/channel/${encodeURIComponent(channelId)}/challenge`));
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to fetch voucher challenge');
+  }
+  return res.json() as Promise<{
+    nextNonce: number;
+    amountStroops: string;
+    messageHex: string;
+    tokenCount: number;
+  }>;
+}
+
 export async function stopChannel(channelId: string): Promise<{
   stopped: boolean;
   frozenVoucher: SignedVoucher | null;
@@ -113,15 +212,14 @@ export async function stopChannel(channelId: string): Promise<{
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ channelId }),
   });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Failed to stop stream');
+  }
   const data = (await res.json()) as {
     stopped?: boolean;
     frozenVoucher?: SignedVoucher | null;
-    channel?: ChannelState;
-    error?: string;
+    channel: ChannelState;
   };
-  if (!res.ok || !data.channel) {
-    throw new Error(data.error ?? `Failed to stop stream (HTTP ${res.status})`);
-  }
   return {
     stopped: Boolean(data.stopped),
     frozenVoucher: data.frozenVoucher ?? null,
@@ -129,24 +227,27 @@ export async function stopChannel(channelId: string): Promise<{
   };
 }
 
-export async function settleChannel(channelId: string): Promise<{
+export async function settleChannel(params: {
+  channelId: string;
+  finalClientVoucher?: {
+    nonce: number;
+    amountStroops: string;
+    signatureHex: string;
+    tokenCount: number;
+  };
+}): Promise<{
   receipt: SettlementReceipt;
   channel: ChannelState;
 }> {
   const res = await fetch(apiUrl('/api/channel/settle'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channelId }),
+    body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
-    receipt?: SettlementReceipt;
-    channel?: ChannelState;
-    error?: string;
-  };
-  if (!res.ok || !data.receipt || !data.channel) {
-    throw new Error(data.error ?? `Settlement failed (HTTP ${res.status})`);
+  if (!res.ok) {
+    throw await parseErrorResponse(res, 'Settlement failed');
   }
-  return { receipt: data.receipt, channel: data.channel };
+  return res.json() as Promise<{ receipt: SettlementReceipt; channel: ChannelState }>;
 }
 
 export async function verifyVoucher(voucher: SignedVoucher): Promise<boolean> {
@@ -164,11 +265,13 @@ export async function verifyVoucher(voucher: SignedVoucher): Promise<boolean> {
   return Boolean(data.verified);
 }
 
-export function formatMoney(amount: number, currencySign = '$', decimals = 6): string {
-  return `${currencySign}${amount.toFixed(decimals)}`;
+export function formatMoney(amount: number, currencySign: string, decimals = 5, assetSymbol?: string): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const formatted = `${currencySign}${safe.toFixed(decimals)}`;
+  return currencySign || !assetSymbol ? formatted : `${formatted} ${assetSymbol}`;
 }
 
-export function truncateMiddle(value: string, start = 6, end = 6): string {
-  if (!value || value.length <= start + end + 3) return value;
-  return `${value.slice(0, start)}…${value.slice(-end)}`;
+export function truncateMiddle(value: string, head = 6, tail = 6): string {
+  if (!value || value.length <= head + tail + 3) return value;
+  return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }

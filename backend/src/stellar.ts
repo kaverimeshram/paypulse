@@ -5,6 +5,7 @@ import {
   Contract,
   Keypair,
   Networks,
+  Transaction,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -13,9 +14,9 @@ import {
 } from '@stellar/stellar-sdk';
 import type { ChannelState } from './types.js';
 
-export const DEMO_CONTRACT_ID =
-  'CCPAYPULSE777SOROBANMPPCHANNELTESTNETDEMO000000000000000';
-export const ESTIMATED_TX_FEE_USD = 0.00001; // ~100 stroops baseline Stellar inclusion fee
+export const DEPLOYED_TESTNET_CONTRACT_ID =
+  'CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5';
+export const ESTIMATED_TX_FEE_UNITS = 0.00001; // 100 stroops baseline Stellar inclusion fee
 
 export type LiveChannelErrorCode =
   | 'MISSING_TRUSTLINE'
@@ -67,7 +68,7 @@ export function getContractId(): string {
   return (
     process.env.CONTRACT_ID?.trim() ||
     process.env.CHANNEL_CONTRACT_ID?.trim() ||
-    DEMO_CONTRACT_ID
+    DEPLOYED_TESTNET_CONTRACT_ID
   );
 }
 
@@ -98,12 +99,15 @@ export function getConfiguredProviderPublicKey(): string | undefined {
 
 function isLiveModeFlagSet(): boolean {
   const mode = process.env.STELLAR_MODE?.trim().toLowerCase();
+  if (mode === 'sandbox' || mode === 'testnet-sandbox') return false;
   if (mode === 'live' || mode === 'testnet-live') return true;
-  return process.env.PAYPULSE_ENABLE_LIVE_TX?.trim().toLowerCase() === 'true';
+  if (process.env.PAYPULSE_ENABLE_LIVE_TX?.trim().toLowerCase() === 'true') return true;
+  // Auto-enable live Testnet when a valid provider secret is configured and sandbox wasn't forced.
+  return isValidSecretKey(getProviderSecretKey()) && isValidContractId(getContractId());
 }
 
 function isValidContractId(id: string): boolean {
-  return /^C[A-Z2-7]{55}$/.test(id) && id !== DEMO_CONTRACT_ID;
+  return /^C[A-Z2-7]{55}$/.test(id);
 }
 
 function isValidSecretKey(secret: string | undefined): secret is string {
@@ -121,8 +125,7 @@ export function isLiveTestnetConfigured(): boolean {
   return (
     isLiveModeFlagSet() &&
     isValidContractId(contractId) &&
-    isValidSecretKey(getProviderSecretKey()) &&
-    isValidSecretKey(getBuyerSecretKey())
+    isValidSecretKey(getProviderSecretKey())
   );
 }
 
@@ -139,11 +142,14 @@ export function getLiveConfigDiagnostics(): {
   liveRequested: boolean;
   missingOrInvalid: string[];
 } {
-  const liveRequested = isLiveModeFlagSet();
+  const modeFlag = process.env.STELLAR_MODE?.trim().toLowerCase();
+  const liveRequested =
+    modeFlag === 'live' ||
+    modeFlag === 'testnet-live' ||
+    process.env.PAYPULSE_ENABLE_LIVE_TX?.trim().toLowerCase() === 'true';
   const missingOrInvalid: string[] = [];
   if (!isValidContractId(getContractId())) missingOrInvalid.push('CONTRACT_ID');
   if (!isValidSecretKey(getProviderSecretKey())) missingOrInvalid.push('PROVIDER_SECRET_KEY');
-  if (!isValidSecretKey(getBuyerSecretKey())) missingOrInvalid.push('BUYER_SECRET_KEY');
 
   return {
     mode: getStellarMode(),
@@ -153,10 +159,10 @@ export function getLiveConfigDiagnostics(): {
 }
 
 /**
- * Generates a realistic 64-character lowercase hex Stellar transaction hash
- * deterministically bound to the final voucher payload in sandbox mode.
+ * Deterministic 64-char SHA-256 digest of the verified off-chain settlement payload.
+ * Never presented as an on-chain transaction hash.
  */
-export function deriveSandboxTxHash(params: {
+export function deriveReceiptDigest(params: {
   channelId: string;
   finalNonce: number;
   earnedStroops: string;
@@ -165,7 +171,7 @@ export function deriveSandboxTxHash(params: {
   return crypto
     .createHash('sha256')
     .update(
-      `paypulse-testnet-tx:${params.channelId}:${params.finalNonce}:${params.earnedStroops}:${params.signatureHex}`,
+      `paypulse-receipt:${params.channelId}:${params.finalNonce}:${params.earnedStroops}:${params.signatureHex}`,
       'utf8',
     )
     .digest('hex');
@@ -175,6 +181,15 @@ export function getSimulatedCurrentLedger(): number {
   const base = 1_482_900;
   const elapsedTicks = Math.floor((Date.now() % 1_000_000) / 5_000);
   return base + elapsedTicks;
+}
+
+export interface PreparedOpenResult {
+  unsignedXdr: string;
+  buyerAddress: string;
+  providerAddress: string;
+  contractId: string;
+  expiryLedger: number;
+  networkPassphrase: string;
 }
 
 export interface OnChainOpenResult {
@@ -190,8 +205,9 @@ export interface OnChainOpenResult {
 }
 
 export interface SettlementTxResult {
-  txHash: string;
-  explorerUrl: string;
+  txHash: string | null;
+  explorerUrl: string | null;
+  receiptDigest: string;
   ledgerSequence: number;
   mode: 'testnet-live' | 'testnet-sandbox';
 }
@@ -199,7 +215,7 @@ export interface SettlementTxResult {
 async function pollTransactionUntilSettled(
   server: rpc.Server,
   txHash: string,
-  timeoutMs = 30_000,
+  timeoutMs = 35_000,
 ): Promise<rpc.Api.GetSuccessfulTransactionResponse> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -286,7 +302,7 @@ async function checkBuyerSacBalance(params: {
           buyerAddress: params.buyerAddress,
           requiredAmount,
           availableAmount: 0,
-          message: `Buyer account ${params.buyerAddress} is missing a Stellar Testnet ${params.assetSymbol} trustline. Add the trustline and fund at least ${requiredAmount.toFixed(4)} ${params.assetSymbol}, or retry in Sandbox simulation.`,
+          message: `Buyer account ${params.buyerAddress} is missing a Stellar Testnet ${params.assetSymbol} trustline. Fund with XLM via Friendbot, add the ${params.assetSymbol} trustline, or switch to XLM for 1-click Friendbot funding.`,
         });
       }
       throw new LiveChannelError({
@@ -294,7 +310,7 @@ async function checkBuyerSacBalance(params: {
         asset: params.assetSymbol,
         buyerAddress: params.buyerAddress,
         requiredAmount,
-        message: `Could not verify ${params.assetSymbol} balance for ${params.buyerAddress} on Stellar Testnet (${errText.slice(0, 140)}). You can retry in Sandbox simulation.`,
+        message: `Could not verify ${params.assetSymbol} balance for ${params.buyerAddress} on Stellar Testnet (${errText.slice(0, 140)}).`,
       });
     }
 
@@ -311,20 +327,30 @@ async function checkBuyerSacBalance(params: {
           requiredAmount,
           availableAmount,
           message: isZeroTrustline
-            ? `Buyer account ${params.buyerAddress} has 0 ${params.assetSymbol} on Stellar Testnet (missing trustline or unfunded). Fund it with at least ${requiredAmount.toFixed(4)} ${params.assetSymbol}, or retry in Sandbox simulation.`
-            : `Insufficient ${params.assetSymbol} balance on ${params.buyerAddress}: available ${availableAmount.toFixed(6)} ${params.assetSymbol}, required ${requiredAmount.toFixed(6)} ${params.assetSymbol}. Fund the buyer account, lower the float, or retry in Sandbox simulation.`,
+            ? `Buyer account ${params.buyerAddress} has 0 ${params.assetSymbol} on Stellar Testnet. Fund it or use Testnet XLM with 1-click Friendbot.`
+            : `Insufficient ${params.assetSymbol} balance on ${params.buyerAddress}: available ${availableAmount.toFixed(6)} ${params.assetSymbol}, required ${requiredAmount.toFixed(6)} ${params.assetSymbol}.`,
         });
       }
     }
   } catch (err) {
     if (err instanceof LiveChannelError) throw err;
     const raw = err instanceof Error ? err.message : String(err);
+    if (/404|not found/i.test(raw)) {
+      throw new LiveChannelError({
+        code: 'INSUFFICIENT_BALANCE',
+        asset: params.assetSymbol,
+        buyerAddress: params.buyerAddress,
+        requiredAmount,
+        availableAmount: 0,
+        message: `Buyer account ${params.buyerAddress} is not funded on Stellar Testnet yet. Fund it via Friendbot first.`,
+      });
+    }
     throw new LiveChannelError({
       code: 'LIVE_OPEN_FAILED',
       asset: params.assetSymbol,
       buyerAddress: params.buyerAddress,
       requiredAmount,
-      message: `Unable to reach Stellar Testnet for ${params.assetSymbol} balance check (${raw.slice(0, 140)}). Check network access or retry in Sandbox simulation.`,
+      message: `Unable to reach Stellar Testnet for ${params.assetSymbol} balance check (${raw.slice(0, 140)}).`,
     });
   }
 }
@@ -345,7 +371,7 @@ function classifyLiveOpenError(
       asset: assetSymbol,
       buyerAddress,
       requiredAmount,
-      message: `Buyer account ${buyerAddress} lacks a funded Stellar Testnet ${assetSymbol} trustline/balance for ${requiredAmount.toFixed(4)} ${assetSymbol}. Fund the account or retry in Sandbox simulation.`,
+      message: `Buyer account ${buyerAddress} lacks funded Stellar Testnet ${assetSymbol} balance for ${requiredAmount.toFixed(4)} ${assetSymbol}.`,
     });
   }
 
@@ -354,31 +380,30 @@ function classifyLiveOpenError(
     asset: assetSymbol,
     buyerAddress,
     requiredAmount,
-    message: `Live Testnet open_channel failed for ${assetSymbol} (${raw.slice(0, 180)}). Retry in Sandbox simulation to demo with real Ed25519 signatures.`,
+    message: `Live Testnet open_channel_with_key failed for ${assetSymbol} (${raw.slice(0, 180)}).`,
   });
 }
 
 /**
- * Opens a real PaymentChannel on Stellar Testnet via `open_channel_with_key`.
- * Automatically returns `null` when running in `testnet-sandbox` mode so callers
- * cleanly fall back to in-memory simulation.
+ * Prepares an unsigned Soroban `open_channel_with_key` transaction XDR so the buyer
+ * (browser or CLI) signs the escrow transaction locally without sharing their secret key.
  */
-export async function submitOpenChannelTransaction(params: {
+export async function prepareOpenChannelTransaction(params: {
+  buyerAddress: string;
   assetSymbol: string;
   tokenAddress: string;
   depositStroops: bigint;
   expiryOffsetLedgers: number;
   buyerVoucherPubKeyRaw: Buffer;
-}): Promise<OnChainOpenResult | null> {
+}): Promise<PreparedOpenResult> {
   if (!isLiveTestnetConfigured()) {
-    return null;
+    throw new Error('Live Stellar Testnet provider is not configured on this server.');
   }
 
   const contractId = getContractId();
-  const buyerKeypair = Keypair.fromSecret(getBuyerSecretKey()!);
   const providerKeypair = Keypair.fromSecret(getProviderSecretKey()!);
-  const buyerAddress = buyerKeypair.publicKey();
   const providerAddress = getConfiguredProviderPublicKey() ?? providerKeypair.publicKey();
+  const buyerAddress = params.buyerAddress.trim();
 
   if (buyerAddress === providerAddress) {
     throw new LiveChannelError({
@@ -387,7 +412,7 @@ export async function submitOpenChannelTransaction(params: {
       buyerAddress,
       requiredAmount: Number(params.depositStroops) / 10_000_000,
       message:
-        'BUYER_SECRET_KEY and PROVIDER_SECRET_KEY must represent different Stellar accounts (contract enforces buyer != provider).',
+        'Buyer address must be different from provider address (contract enforces buyer != provider).',
     });
   }
 
@@ -398,9 +423,6 @@ export async function submitOpenChannelTransaction(params: {
   }
 
   const server = new rpc.Server(getStellarRpcUrl());
-
-  // Pre-flight SEP-41 SAC trustline/balance check so judges get an actionable error
-  // instead of a raw Soroban host trap.
   await checkBuyerSacBalance({
     server,
     tokenAddress: params.tokenAddress,
@@ -410,24 +432,179 @@ export async function submitOpenChannelTransaction(params: {
   });
 
   try {
+    const account = await server.getAccount(buyerAddress);
     const latestLedger = await server.getLatestLedger();
-    const expiryLedger = latestLedger.sequence + Math.max(100, params.expiryOffsetLedgers);
+    const expiryLedger = latestLedger.sequence + Math.max(20, params.expiryOffsetLedgers);
+    const contract = new Contract(contractId);
 
-    const txResult = await invokeContractMethod({
-      server,
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: getNetworkPassphrase(),
+    })
+      .addOperation(
+        contract.call(
+          'open_channel_with_key',
+          new Address(buyerAddress).toScVal(),
+          new Address(providerAddress).toScVal(),
+          new Address(params.tokenAddress).toScVal(),
+          nativeToScVal(params.depositStroops, { type: 'i128' }),
+          nativeToScVal(expiryLedger, { type: 'u32' }),
+          nativeToScVal(params.buyerVoucherPubKeyRaw, { type: 'bytes' }),
+        ),
+      )
+      .setTimeout(180)
+      .build();
+
+    const simulation = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(simulation)) {
+      throw new Error(`Soroban simulation failed for open_channel_with_key: ${simulation.error}`);
+    }
+
+    const preparedTx = rpc.assembleTransaction(tx, simulation).build();
+    return {
+      unsignedXdr: preparedTx.toXDR(),
+      buyerAddress,
+      providerAddress,
       contractId,
-      method: 'open_channel_with_key',
-      signer: buyerKeypair,
-      args: [
-        new Address(buyerAddress).toScVal(),
-        new Address(providerAddress).toScVal(),
-        new Address(params.tokenAddress).toScVal(),
-        nativeToScVal(params.depositStroops, { type: 'i128' }),
-        nativeToScVal(expiryLedger, { type: 'u32' }),
-        nativeToScVal(params.buyerVoucherPubKeyRaw, { type: 'bytes' }),
-      ],
-    });
+      expiryLedger,
+      networkPassphrase: getNetworkPassphrase(),
+    };
+  } catch (err) {
+    throw classifyLiveOpenError(err, params.assetSymbol, buyerAddress, params.depositStroops);
+  }
+}
 
+/**
+ * Verifies that a client-signed `open_channel_with_key` XDR strictly matches the
+ * server-issued draft (contract, method, buyer, provider, token, deposit, expiry,
+ * voucher pubkey, and valid buyer signature) before relaying to Soroban RPC.
+ */
+export function verifySignedOpenChannelXdr(params: {
+  signedXdr: string;
+  buyerAddress: string;
+  providerAddress: string;
+  tokenAddress: string;
+  contractId: string;
+  depositStroops: bigint;
+  expiryLedger: number;
+  buyerPublicKeyHex: string;
+  networkPassphrase?: string;
+}): Transaction {
+  const passphrase = params.networkPassphrase ?? getNetworkPassphrase();
+  const parsed = TransactionBuilder.fromXDR(params.signedXdr, passphrase);
+  if (!(parsed instanceof Transaction)) {
+    throw new Error('Expected a standard Transaction XDR (FeeBumpTransaction not accepted).');
+  }
+  if (parsed.source !== params.buyerAddress) {
+    throw new Error(`Signed transaction source ${parsed.source} does not match buyer ${params.buyerAddress}.`);
+  }
+  if (parsed.operations.length !== 1) {
+    throw new Error(`Expected exactly 1 Soroban operation, found ${parsed.operations.length}.`);
+  }
+
+  const txHash = parsed.hash();
+  const buyerKp = Keypair.fromPublicKey(params.buyerAddress);
+  const validSig = parsed.signatures.some((sig) => buyerKp.verify(txHash, sig.signature));
+  if (!validSig) {
+    throw new Error('Signed transaction lacks a valid signature from the buyer Stellar account.');
+  }
+
+  const op = parsed.operations[0] as {
+    type?: string;
+    func?: {
+      type?: string;
+      invokeContract?: {
+        contractAddress: xdr.ScAddress;
+        functionName: { bytes: Uint8Array };
+        args: xdr.ScVal[];
+      };
+    };
+  };
+
+  if (op.type !== 'invokeHostFunction' || op.func?.type !== 'hostFunctionTypeInvokeContract' || !op.func.invokeContract) {
+    throw new Error('Signed transaction must invoke a Soroban contract function.');
+  }
+
+  const ic = op.func.invokeContract;
+  const targetContract = Address.fromScAddress(ic.contractAddress).toString();
+  if (targetContract !== params.contractId) {
+    throw new Error(`Signed transaction targets contract ${targetContract}, expected ${params.contractId}.`);
+  }
+
+  const fnName = Buffer.from(ic.functionName.bytes).toString('utf8');
+  if (fnName !== 'open_channel_with_key') {
+    throw new Error(`Signed transaction calls ${fnName}, expected open_channel_with_key.`);
+  }
+
+  if (ic.args.length !== 6) {
+    throw new Error(`Expected 6 arguments for open_channel_with_key, got ${ic.args.length}.`);
+  }
+
+  const argBuyer = String(scValToNative(ic.args[0]));
+  const argProvider = String(scValToNative(ic.args[1]));
+  const argToken = String(scValToNative(ic.args[2]));
+  const argDeposit = BigInt(scValToNative(ic.args[3]) as bigint | number | string);
+  const argExpiry = Number(scValToNative(ic.args[4]));
+  const argPubKeyHex = Buffer.from(scValToNative(ic.args[5]) as Uint8Array).toString('hex').toLowerCase();
+
+  if (argBuyer !== params.buyerAddress) {
+    throw new Error(`Signed XDR buyer ${argBuyer} does not match draft ${params.buyerAddress}.`);
+  }
+  if (argProvider !== params.providerAddress) {
+    throw new Error(`Signed XDR provider ${argProvider} does not match draft ${params.providerAddress}.`);
+  }
+  if (argToken !== params.tokenAddress) {
+    throw new Error(`Signed XDR token ${argToken} does not match draft ${params.tokenAddress}.`);
+  }
+  if (argDeposit !== params.depositStroops) {
+    throw new Error(`Signed XDR deposit ${argDeposit} does not match draft ${params.depositStroops}.`);
+  }
+  if (argExpiry !== params.expiryLedger) {
+    throw new Error(`Signed XDR expiryLedger ${argExpiry} does not match draft ${params.expiryLedger}.`);
+  }
+  if (argPubKeyHex !== params.buyerPublicKeyHex.toLowerCase()) {
+    throw new Error('Signed XDR buyer_pubkey does not match draft buyerPublicKeyHex.');
+  }
+
+  return parsed;
+}
+
+/**
+ * Submits a client-signed `open_channel_with_key` XDR to Stellar Testnet RPC after
+ * verifying every argument against the server draft, then parses the on-chain `channel_id`.
+ */
+export async function submitSignedOpenChannelXdr(params: {
+  signedXdr: string;
+  assetSymbol: string;
+  buyerAddress: string;
+  providerAddress: string;
+  tokenAddress: string;
+  contractId: string;
+  expiryLedger: number;
+  depositStroops: bigint;
+  buyerPublicKeyHex: string;
+}): Promise<OnChainOpenResult> {
+  const tx = verifySignedOpenChannelXdr({
+    signedXdr: params.signedXdr,
+    buyerAddress: params.buyerAddress,
+    providerAddress: params.providerAddress,
+    tokenAddress: params.tokenAddress,
+    contractId: params.contractId,
+    depositStroops: params.depositStroops,
+    expiryLedger: params.expiryLedger,
+    buyerPublicKeyHex: params.buyerPublicKeyHex,
+  });
+
+  const server = new rpc.Server(getStellarRpcUrl());
+  try {
+    const sendResponse = await server.sendTransaction(tx);
+    if (sendResponse.status === 'ERROR') {
+      throw new Error(
+        `Soroban sendTransaction rejected open_channel_with_key: ${JSON.stringify(sendResponse.errorResult ?? sendResponse.diagnosticEvents ?? 'unknown error')}`,
+      );
+    }
+
+    const txResult = await pollTransactionUntilSettled(server, sendResponse.hash);
     if (!txResult.returnValue) {
       throw new Error(
         `open_channel_with_key succeeded (${txResult.txHash}) but returned no channel_id value.`,
@@ -439,25 +616,64 @@ export async function submitOpenChannelTransaction(params: {
 
     return {
       onChainChannelId,
-      buyerAddress,
-      providerAddress,
-      contractId,
-      expiryLedger,
+      buyerAddress: params.buyerAddress,
+      providerAddress: params.providerAddress,
+      contractId: params.contractId,
+      expiryLedger: params.expiryLedger,
       txHash: txResult.txHash,
       explorerUrl: buildExplorerTxUrl(txResult.txHash),
       ledgerSequence: txResult.ledger,
       mode: 'testnet-live',
     };
   } catch (err) {
-    throw classifyLiveOpenError(err, params.assetSymbol, buyerAddress, params.depositStroops);
+    throw classifyLiveOpenError(err, params.assetSymbol, params.buyerAddress, params.depositStroops);
   }
 }
 
 /**
+ * Legacy server-assisted channel open (only used if BUYER_SECRET_KEY is explicitly
+ * provided for automated test harnesses when no signedXdr is passed).
+ */
+export async function submitOpenChannelTransaction(params: {
+  assetSymbol: string;
+  tokenAddress: string;
+  depositStroops: bigint;
+  expiryOffsetLedgers: number;
+  buyerVoucherPubKeyRaw: Buffer;
+}): Promise<OnChainOpenResult | null> {
+  const buyerSecret = getBuyerSecretKey();
+  if (!isLiveTestnetConfigured() || !isValidSecretKey(buyerSecret)) {
+    return null;
+  }
+
+  const buyerKeypair = Keypair.fromSecret(buyerSecret);
+  const prepared = await prepareOpenChannelTransaction({
+    buyerAddress: buyerKeypair.publicKey(),
+    assetSymbol: params.assetSymbol,
+    tokenAddress: params.tokenAddress,
+    depositStroops: params.depositStroops,
+    expiryOffsetLedgers: params.expiryOffsetLedgers,
+    buyerVoucherPubKeyRaw: params.buyerVoucherPubKeyRaw,
+  });
+
+  const tx = TransactionBuilder.fromXDR(prepared.unsignedXdr, prepared.networkPassphrase);
+  tx.sign(buyerKeypair);
+
+  return submitSignedOpenChannelXdr({
+    signedXdr: tx.toXDR(),
+    assetSymbol: params.assetSymbol,
+    buyerAddress: prepared.buyerAddress,
+    providerAddress: prepared.providerAddress,
+    tokenAddress: params.tokenAddress,
+    contractId: prepared.contractId,
+    expiryLedger: prepared.expiryLedger,
+    depositStroops: params.depositStroops,
+    buyerPublicKeyHex: params.buyerVoucherPubKeyRaw.toString('hex'),
+  });
+}
+
+/**
  * Executes a single batched settlement on Stellar Testnet via `close_cooperative`.
- * When `STELLAR_MODE=live` and `CONTRACT_ID` + funded keys are configured, submits a
- * real Soroban transaction and returns the confirmed txHash & Stellar Expert URL.
- * Otherwise cleanly returns a deterministic `testnet-sandbox` settlement receipt.
  */
 export async function submitSettlementTransaction(
   channel: ChannelState,
@@ -465,9 +681,14 @@ export async function submitSettlementTransaction(
   earnedStroops: string,
   signatureHex: string,
 ): Promise<SettlementTxResult> {
-  const mode = getStellarMode();
+  const receiptDigest = deriveReceiptDigest({
+    channelId: channel.channelId,
+    finalNonce,
+    earnedStroops,
+    signatureHex,
+  });
 
-  if (mode === 'testnet-live' && channel.mode === 'testnet-live') {
+  if (getStellarMode() === 'testnet-live' && channel.mode === 'testnet-live') {
     const providerKeypair = Keypair.fromSecret(getProviderSecretKey()!);
     const contractId = channel.contractId || getContractId();
     const server = new rpc.Server(getStellarRpcUrl());
@@ -493,22 +714,66 @@ export async function submitSettlementTransaction(
     return {
       txHash: txResult.txHash,
       explorerUrl: buildExplorerTxUrl(txResult.txHash),
+      receiptDigest,
       ledgerSequence: txResult.ledger,
       mode: 'testnet-live',
     };
   }
 
-  const txHash = deriveSandboxTxHash({
-    channelId: channel.channelId,
-    finalNonce,
-    earnedStroops,
-    signatureHex,
-  });
-
   return {
-    txHash,
-    explorerUrl: buildExplorerTxUrl(txHash),
+    txHash: null,
+    explorerUrl: null,
+    receiptDigest,
     ledgerSequence: Math.max(1_000_000, channel.expiryLedger - 820),
     mode: 'testnet-sandbox',
   };
+}
+
+/**
+ * Submits permissionless `close_timeout(channel_id)` once expiryLedger has passed,
+ * returning 100% of escrowed funds back to `channel.buyer`.
+ */
+export async function submitTimeoutTransaction(channel: ChannelState): Promise<{
+  txHash: string | null;
+  explorerUrl: string | null;
+  ledgerSequence: number;
+}> {
+  if (getStellarMode() === 'testnet-live' && channel.mode === 'testnet-live') {
+    const providerKeypair = Keypair.fromSecret(getProviderSecretKey()!);
+    const contractId = channel.contractId || getContractId();
+    const server = new rpc.Server(getStellarRpcUrl());
+
+    const txResult = await invokeContractMethod({
+      server,
+      contractId,
+      method: 'close_timeout',
+      signer: providerKeypair,
+      args: [nativeToScVal(BigInt(channel.onChainChannelId), { type: 'u64' })],
+    });
+
+    return {
+      txHash: txResult.txHash,
+      explorerUrl: buildExplorerTxUrl(txResult.txHash),
+      ledgerSequence: txResult.ledger,
+    };
+  }
+
+  return {
+    txHash: null,
+    explorerUrl: null,
+    ledgerSequence: channel.expiryLedger,
+  };
+}
+
+export async function getCurrentTestnetLedger(): Promise<number> {
+  if (!isLiveTestnetConfigured()) {
+    return getSimulatedCurrentLedger();
+  }
+  try {
+    const server = new rpc.Server(getStellarRpcUrl());
+    const latest = await server.getLatestLedger();
+    return latest.sequence;
+  } catch {
+    return getSimulatedCurrentLedger();
+  }
 }

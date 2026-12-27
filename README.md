@@ -1,112 +1,56 @@
 # PayPulse
 
-**Pay-per-token streaming micropayments for AI inference over MPP payment channels on Stellar Soroban.**
+**Non-custodial streaming inference metering and verifiable usage receipts on Stellar Soroban.**
 
-Built for **Stellar Hacks: Full Orbit** (*Wild — Moonshot* track).
+Built for **Stellar Hacks: Full Orbit**.
 
-## Live Deployment
+## Live Stellar Testnet Proof
 
 | Item | Details |
 | --- | --- |
 | **Network** | Stellar Testnet (Soroban) |
-| **Contract ID** | `CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5` |
-| **Stellar Expert** | [View Contract on Stellar Expert Testnet](https://stellar.expert/explorer/testnet/contract/CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5) |
-| **Supported Assets** | `USDC`, `EURC`, `USDT0` (Soroban Asset Contracts) |
-| **Quickstart** | `npm start` → open `http://localhost:8787` (single unified server) |
-| **Demo Script** | [DEMO_SCRIPT.md](./DEMO_SCRIPT.md) (90-second submission walkthrough) |
-| **Settlement Ratio** | **1 On-Chain Settlement vs. N Off-Chain Micro-Vouchers** |
+| **Contract ID** | [`CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5`](https://stellar.expert/explorer/testnet/contract/CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5) |
+| **Verified Assets** | `XLM` (native SAC, 1-click Friendbot fundable) & `USDC` (Testnet Circle SAC) |
+| **XLM Live Open Tx** | [`bb545cc1…b8518`](https://stellar.expert/explorer/testnet/tx/bb545cc1c0091770405a458f4be0a98bd437691a57d52247bbda06c5a24b8518) |
+| **XLM Live Settle Tx** | [`26e0c5de…82dab`](https://stellar.expert/explorer/testnet/tx/26e0c5de8c7e68c5606285bf1957115c9dab69861a9d16066c948c2292f82dab) (`0.0012 XLM` paid / `0.4988 XLM` refunded, 3 client vouchers) |
+| **USDC Live Open Tx** | [`9c2a8be6…87cec`](https://stellar.expert/explorer/testnet/tx/9c2a8be61d8cb1984678717ca185909686ed1d3ef4a63240c1dc2cc31b087cec) |
+| **USDC Live Settle Tx** | [`44b28c8d…0f5d3`](https://stellar.expert/explorer/testnet/tx/44b28c8d8774f72f96a4c9b5dde35e18979435b2ad1b3e60a68e5096cd00f5d3) (`$0.00024 USDC` paid / `$0.04976 USDC` refunded, 3 client vouchers) |
+| **Settlement Ratio** | **1 On-Chain Settlement vs. N Client-Signed Off-Chain Micro-Vouchers** |
 
 ---
 
-## Architecture Overview
+## How It Works (Non-Custodial Flow)
 
-Instead of forcing prepaid credit packs or paying an on-chain fee per token, **PayPulse** locks a bounded stablecoin float (`USDC`, `EURC`, or `USDT0`) inside a unidirectional Soroban `PaymentChannel`, streams AI tokens over SSE every 60–120 ms, signs rolling Ed25519 micro-vouchers off-chain every 5 tokens, supports an instant **Kill Stream** circuit breaker, and settles everything in a single atomic transaction: **"1 On-Chain Settlement vs. N Off-Chain Micro-Vouchers"**.
+PayPulse gives AI inference providers and autonomous agents a verifiable usage bill without API-key subscriptions or trusting the proxy server with buyer funds:
 
-```mermaid
-sequenceDiagram
-    participant Buyer as Buyer / AI Agent (UI or CLI)
-    participant Proxy as PayPulse Metering Proxy (Node/TS)
-    participant Contract as Soroban PaymentChannel Contract
+1. **Client-Signed Escrow (`open_channel_with_key`)** — The proxy prepares & simulates an unsigned Soroban transaction (`POST /api/channel/prepare-open`). The buyer (browser or `cli/paypulse-cli.ts`) signs the XDR locally with their own Stellar key and binds a client-held 32-byte Ed25519 voucher public key (`POST /api/channel/submit-open`). Before relaying, the proxy decodes and verifies that the signed XDR's signer, contract, method, buyer, provider, token, deposit, expiry, and `buyer_pubkey` strictly match the draft. The server never sees a buyer secret key.
+2. **Backpressure-Gated Streaming (`GET /api/stream` or `POST /v1/chat/completions`)** — Unpaid calls to `/v1/chat/completions` return a **custom PayPulse `HTTP 402` challenge** (`paypulse-v1-custom-402` with `X-PayPulse-Channel-Id`, distinct from `@stellar/mpp`'s wire protocol). During active streaming, every 5 chunks the server emits `voucher_required` and pauses until the client signs the 75-byte `PAYPULSE_V1` commitment locally and posts it to `POST /api/channel/voucher`. If signatures stop, delivery halts immediately.
+3. **Reconciled Settlement Receipt (`POST /api/channel/settle`)** — When an upstream OpenAI-compatible LLM reports `usage.completion_tokens`, final billable stroops reconcile against `completion_tokens` (floored by any already-signed rolling voucher commitment so monotonicity holds). One atomic `close_cooperative` Soroban transaction verifies the highest-nonce Ed25519 signature via `env.crypto().ed25519_verify`, pays earned stroops to the provider, refunds unspent balance to the buyer, and records the full receipt (`billingBasis`: `upstream-completion-tokens`, `rolling-voucher-floor`, or `streamed-chunks`).
+4. **Permissionless Timeout Recovery (`POST /api/channel/timeout`)** — If a provider disappears before settling, `close_timeout(channel_id)` refunds 100% of escrowed funds back to the buyer once `ledger.sequence >= expiry_ledger`.
 
-    Buyer->>Contract: open_channel_with_key(buyer, provider, token, deposit, expiry, buyer_pubkey)
-    Note over Contract: Escrows USDC / EURC / USDT0<br/>Binds buyer 32-byte Ed25519 key
+### Canonical 75-Byte `PAYPULSE_V1` Voucher Payload
 
-    Buyer->>Proxy: GET /api/stream?channelId=...&prompt=...&asset=USDC
-    loop Every 60-120ms (SSE)
-        Proxy-->>Buyer: token event (tokenCount, elapsedSeconds, cumulativeCost)
-        alt Every 5 tokens
-            Proxy-->>Buyer: Signed 75-byte Ed25519 micro-voucher (#nonce)
-        end
-    end
-
-    opt Instant Circuit Breaker
-        Buyer->>Proxy: POST /api/channel/stop
-        Proxy-->>Buyer: Aborts stream & freezes latest signed voucher
-    end
-
-    Buyer->>Proxy: POST /api/channel/settle
-    Proxy->>Contract: close_cooperative(channel_id, final_amount, nonce, buyer_sig)
-    Note over Contract: 1. Verifies Ed25519 sig + monotonic nonce<br/>2. CEI state update before transfers<br/>3. Pays provider & refunds unused float in 1 tx
-    Contract-->>Buyer: Receipt (1 On-Chain Settlement vs. N Off-Chain Micro-Vouchers)
-```
-
-### Core Protocol Guarantees
-
-- **75-Byte Canonical `PAYPULSE_V1` Ed25519 Voucher Payload** — Shared byte-for-byte between `contracts/paypulse-channel/src/lib.rs` and `backend/src/crypto.ts`:
-  ```text
-  "PAYPULSE_V1"  (11 bytes ASCII domain prefix)
-  || network_id   (32 bytes SHA-256 of Stellar network passphrase — prevents cross-network replay)
-  || channel_id   (8 bytes u64 big-endian)
-  || final_amount (16 bytes i128 big-endian, 7-decimal Stellar stroops)
-  || nonce        (8 bytes u64 big-endian)
-  ```
-- **Monotonic Nonce Replay Protection** — `close_cooperative` enforces `nonce > channel.nonce`, `final_amount <= channel.deposit`, and `status == ChannelStatus::Open`, blocking stale vouchers, over-spends, and duplicate closes.
-- **CEI (Checks–Effects–Interactions) Transfer Ordering** — Channel status, settled amount, refunded amount, and nonce are written to persistent storage **before** calling `token_client.transfer` to pay the provider and refund unused stroops to the buyer.
-- **Permissionless Buyer Recovery** — If a provider disappears before cooperative settlement, `close_timeout(channel_id)` refunds 100% of the escrowed float strictly back to `channel.buyer` once `ledger.sequence >= expiry_ledger`.
-- **1 On-Chain Settlement vs. N Off-Chain Micro-Vouchers** — Every 5 delivered tokens emits a signed voucher off-chain, but only the highest-nonce voucher ever touches Soroban during settlement.
-
----
-
-## Monorepo Layout
+Shared byte-for-byte between `contracts/paypulse-channel/src/lib.rs` and `backend/src/crypto.ts`:
 
 ```text
-paypulse/
-├── contracts/paypulse-channel/   # Rust/Soroban PaymentChannel contract + unit tests
-├── scripts/deploy-testnet.sh     # One-command build, keypair funding & Testnet deployment
-├── backend/                      # Express + TypeScript SSE metering proxy (@stellar/stellar-sdk)
-├── frontend/                     # React + Vite + TypeScript + Tailwind dark-mode dashboard
-├── cli/paypulse-cli.ts           # One-command agent CLI (open → stream → settle)
-├── .env.example
-└── Cargo.toml
+"PAYPULSE_V1"  (11 bytes ASCII domain prefix)
+|| network_id   (32 bytes SHA-256 of Stellar network passphrase)
+|| channel_id   (8 bytes u64 big-endian)
+|| final_amount (16 bytes i128 big-endian, 7-decimal stroops)
+|| nonce        (8 bytes u64 big-endian)
 ```
 
 ---
 
-## Deploy to Stellar Testnet (Live Mode)
+## Hackathon Transparency & Commit History (Full Orbit)
 
-### 1. Deploy the Soroban Contract
-
-Ensure the [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli) is installed, then run:
-
-```bash
-./scripts/deploy-testnet.sh
-```
-
-The script automatically:
-1. Checks that `stellar` CLI is installed and builds `target/wasm32-unknown-unknown/release/paypulse_channel.wasm` if missing.
-2. Uses or generates & funds `paypulse-deployer` (provider) and `paypulse-buyer` on Stellar Testnet via `stellar keys generate --network testnet --fund`.
-3. Deploys `paypulse_channel.wasm` to Stellar Testnet and prints the exact environment lines to paste into `backend/.env`:
-
-```env
-CONTRACT_ID=C...
-PROVIDER_PUBLIC_KEY=G...
-PROVIDER_SECRET_KEY=S...
-STELLAR_MODE=live
-BUYER_SECRET_KEY=S...
-```
-
-> Make sure the `BUYER_SECRET_KEY` account holds Testnet `USDC`/`EURC`/`USDT0` SAC balance matching your channel float before opening a live channel.
-> If `STELLAR_MODE=live` or any required key/contract variable is missing, the backend **automatically falls back to `testnet-sandbox`** so local demos always work out of the box.
+To comply transparently with **Stellar Hacks: Full Orbit** rules:
+- **Pre-window baseline (`Dec 7, 2026`, commit `a15035d`):** Initial monorepo scaffold created by `@kaverimeshram` containing the base `PaymentChannel` Soroban contract (`contracts/paypulse-channel/src/lib.rs`), initial `PAYPULSE_V1` voucher helpers, and prototype sandbox UI/CLI.
+- **Built during Full Orbit (`Dec 24–27, 2026`):**
+  - Replaced server-custodial buyer signing with **non-custodial client XDR preparation/signing** (`/api/channel/prepare-open`, `/api/channel/submit-open`) and **client-held Ed25519 voucher signing** (`/api/channel/voucher`, browser WebCrypto/`@stellar/stellar-sdk`, and `cli/paypulse-cli.ts`).
+  - Added **SSE backpressure gating** (`voucher_required` pause/cutoff on missing signatures).
+  - Added **OpenAI-compatible `HTTP 402` custom gateway** (`/v1/chat/completions`, PayPulse `402` flow) and **upstream LLM usage reconciliation** (`stream_options: { include_usage: true }`, reconciling final billable stroops to `completion_tokens` above the rolling voucher floor) with honest `Simulator` labeling when no LLM key is set.
+  - Added durable JSON persistence (`backend/data/channels.json`), `POST /api/channel/timeout`, `POST /api/testnet/friendbot`, Railway persistent deployment config (`railway.toml`), verified Testnet SAC addresses (`XLM` & `USDC`, removing invalid Testnet `EURC`/`USDT0`), and executed real on-chain Testnet `XLM` + `USDC` channel lifecycles on `CAJXJO...QPI5`.
 
 ---
 
@@ -115,51 +59,61 @@ BUYER_SECRET_KEY=S...
 ### 1. Install Dependencies
 
 ```bash
-cd backend && npm install
-cd ../frontend && npm install
-cd ..
+npm --prefix backend install
+npm --prefix frontend install
 ```
 
-### 2. Start Everything in One Command (`http://localhost:8787`)
+### 2. Optional: Enable Live Stellar Testnet Mode (`XLM` + `USDC`)
+
+Generate and auto-fund a Testnet provider keypair (plus Testnet SDEX `USDC` trustline) in one command:
+
+```bash
+node scripts/fund-testnet.mjs
+```
+
+Copy `.env.example` to `backend/.env` and paste `PROVIDER_PUBLIC_KEY` and `PROVIDER_SECRET_KEY`. (No buyer secret key is placed on the server—both the web console and CLI generate/hold buyer keys locally and can 1-click fund `XLM` via Friendbot.)
+
+### 3. Optional: Enable a Free Real LLM (Groq / Gemini / OpenRouter)
+
+Set `OPENAI_API_KEY`, `OPENAI_BASE_URL`, and `OPENAI_MODEL` in `backend/.env` (works with Groq, Google Gemini OpenAI-compatible API, OpenRouter `:free` models, or local Ollama). Without an API key, PayPulse runs cleanly in explicitly labeled `Simulator` mode.
+
+### 4. Start Unified App (`http://localhost:8787`)
 
 ```bash
 npm start
 ```
 
-This builds the React frontend (`frontend/dist`), compiles the backend (`backend/dist`), and starts a **single Express server** that serves both the PayPulse UI and all `/api/*` endpoints together at **`http://localhost:8787`**.
-
-*(If `backend/.env` has live keys + `CONTRACT_ID` + `STELLAR_MODE=live`, `POST /api/channel/open` and `POST /api/channel/settle` submit real Soroban Testnet RPC transactions and return confirmed transaction hashes. Otherwise it runs in `testnet-sandbox` mode with real Ed25519 signatures.)*
-
-### Optional: Hot-Reload Dev Mode
-
-If you want Vite HMR (`http://localhost:5173`) and `tsx watch` (`http://localhost:8787`) running together concurrently:
+### 5. Run Non-Custodial Agent CLI
 
 ```bash
-npm run dev
+# Live Testnet XLM with 1-click Friendbot + circuit breaker stop at 12 chunks:
+npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 12
 ```
 
-### Optional: One-Command Agent CLI
+---
 
-```bash
-npx --prefix backend tsx cli/paypulse-cli.ts --asset USDC --deposit 0.05 --prompt "Explain Soroban MPP channels"
-```
+## Deploy to Railway (Recommended for Persistent SSE & State)
+
+PayPulse uses long-lived SSE streams and durable local channel storage, so deploy to a persistent Node host like **Railway** (included `railway.toml`) rather than stateless serverless functions:
+
+1. Create a new Railway project from this GitHub repo (`railway.toml` configures the build & `/api/health` check automatically).
+2. Attach a **Railway Volume** mounted at `/data` and set `PAYPULSE_DATA_DIR=/data` so `channels.json` persists across deploys and restarts.
+3. Set `STELLAR_MODE=live`, `CONTRACT_ID=CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5`, `PROVIDER_PUBLIC_KEY`, and `PROVIDER_SECRET_KEY` (plus optional free `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`).
+4. Open the Railway URL → **Open console** → click **Start Stream** (`XLM` auto-funds an ephemeral Testnet buyer via Friendbot, signs `open_channel_with_key` in the browser, signs rolling vouchers live, and settles on Stellar Testnet).
 
 ---
 
 ## Run Tests & Builds
 
 ```bash
-# Soroban smart contract unit tests
+# Soroban smart contract unit tests (6/6)
 cargo test --manifest-path contracts/paypulse-channel/Cargo.toml
 
-# Build Soroban contract WASM
-cargo build --manifest-path contracts/paypulse-channel/Cargo.toml --target wasm32-unknown-unknown --release
-
-# Backend build & unit tests (Ed25519 payload/verify, 5-token vouchers, circuit breaker, live/sandbox fallback)
-cd backend && npm run build && npm test
+# Backend tests & build (7/7)
+npm --prefix backend test && npm --prefix backend run build
 
 # Frontend type-check & production build
-cd frontend && npm run build
+npm --prefix frontend run build
 ```
 
 ---
@@ -168,10 +122,16 @@ cd frontend && npm run build
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Status, active mode (`testnet-live` vs. `testnet-sandbox`), contract ID, diagnostics |
-| `GET` | `/api/assets` | Pricing & Testnet SAC addresses for `USDC`, `EURC`, and `USDT0` |
-| `POST` | `/api/channel/open` | Opens a channel (`open_channel_with_key` on-chain in live mode, in-memory in sandbox) |
-| `GET` | `/api/stream` | SSE endpoint (`?channelId=...&prompt=...&asset=USDC`) emitting tokens & Ed25519 vouchers |
-| `POST` | `/api/channel/stop` | Instant circuit breaker — aborts stream and freezes the latest signed voucher |
-| `POST` | `/api/channel/settle` | Calls `close_cooperative` (live) or deterministic hash (sandbox) & returns receipt |
-| `POST` | `/api/voucher/verify` | Verifies any 75-byte voucher `{ publicKeyHex, messageHex, signatureHex }` |
+| `GET` | `/api/health` | Service mode (`testnet-live` vs `testnet-sandbox`), contract ID, LLM mode |
+| `GET` | `/api/assets` | Verified Testnet SAC metadata (`XLM`, `USDC`) |
+| `POST` | `/api/testnet/friendbot` | Funds a valid `G...` Stellar Testnet account with Testnet XLM |
+| `POST` | `/api/channel/prepare-open` | Simulates & returns unsigned `open_channel_with_key` XDR for client signing |
+| `POST` | `/api/channel/submit-open` | Submits client-signed XDR to Soroban Testnet and registers channel |
+| `POST` | `/api/channel/open` | Opens a sandbox channel (non-custodial when `buyerPublicKeyHex` is provided) |
+| `GET` | `/api/stream` | SSE stream with `voucher_required` backpressure gating |
+| `POST` | `/api/channel/voucher` | Verifies & records a client-signed 75-byte `PAYPULSE_V1` voucher |
+| `GET` | `/api/channel/:id/challenge` | Returns canonical `messageHex` for trailing/zero-spend final signature |
+| `POST` | `/api/channel/stop` | Circuit breaker — aborts stream and freezes latest verified voucher |
+| `POST` | `/api/channel/settle` | Executes `close_cooperative` (live) or receipt digest (sandbox) |
+| `POST` | `/api/channel/timeout` | Executes permissionless `close_timeout` refund after `expiry_ledger` |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible route returning custom PayPulse `HTTP 402` challenge when unpaid |

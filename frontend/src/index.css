@@ -113,7 +113,7 @@ progress.float-bar::-moz-progress-bar {
   height: 1.15em;
   vertical-align: -0.18em;
   margin-left: 0.15rem;
-  background-color: #22d3ee;
+  background-color: var(--accent-cyan);
   border-radius: 2px;
   animation: pulse-cursor 0.9s steps(2, start) infinite;
 }

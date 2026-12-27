@@ -22,14 +22,15 @@ export function SettlementReceiptCard({
   receipt,
   onNewChannel,
 }: SettlementReceiptCardProps) {
-  const [copiedHash, setCopiedHash] = useState(false);
-  const isLive = receipt.mode === 'testnet-live';
+  const [copiedId, setCopiedId] = useState(false);
+  const isLive = receipt.mode === 'testnet-live' && Boolean(receipt.txHash);
+  const primaryHash = receipt.txHash ?? receipt.receiptDigest;
 
   const handleCopyHash = async () => {
     try {
-      await navigator.clipboard.writeText(receipt.txHash);
-      setCopiedHash(true);
-      window.setTimeout(() => setCopiedHash(false), 1800);
+      await navigator.clipboard.writeText(primaryHash);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1800);
     } catch {
       // Ignore clipboard failure in restricted contexts.
     }
@@ -37,7 +38,7 @@ export function SettlementReceiptCard({
 
   return (
     <section
-      aria-label="Final settlement receipt"
+      aria-label="Final settlement and usage reconciliation receipt"
       className="voucher-enter overflow-hidden rounded-xl border border-teal-200/20 bg-[#11161c]"
     >
       {/* Receipt banner */}
@@ -49,17 +50,22 @@ export function SettlementReceiptCard({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-slate-100">
-                Settled in one transaction
+                Settled & reconciled
               </h2>
               {isLive ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-200">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
                   <Radio className="h-3 w-3 text-emerald-300" aria-hidden="true" />
-                  <span>Live Testnet</span>
+                  <span>Live testnet</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
                   <FlaskConical className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                  <span>Sandbox</span>
+                  <span>Off-chain sandbox</span>
+                </span>
+              )}
+              {receipt.nonCustodial && (
+                <span className="rounded-full border border-teal-200/30 bg-teal-200/10 px-2 py-0.5 text-[10px] font-medium text-teal-100">
+                  Client-signed
                 </span>
               )}
             </div>
@@ -72,60 +78,62 @@ export function SettlementReceiptCard({
         <button
           type="button"
           onClick={onNewChannel}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-600/80 bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:border-cyan-400/60 hover:text-cyan-100"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-white/10 bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:border-teal-200/40 hover:text-teal-100"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>New Channel</span>
+          <span>New channel</span>
         </button>
       </div>
 
       {/* Metrics grid */}
       <div className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-white/[0.08] bg-[#0c1015] p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Tokens Delivered
+        <div className="p-4">
+          <div className="text-[11px] font-medium text-slate-400">
+            Delivered vs. signed
           </div>
           <div className="font-mono-tabular mt-1.5 text-2xl font-semibold text-white">
-            {receipt.tokensDelivered.toLocaleString()}
+            {receipt.tokensDelivered} / {receipt.acknowledgedTokens}
           </div>
           <div className="font-mono-tabular mt-1 text-[11px] text-slate-500">
-            in {receipt.elapsedSeconds.toFixed(2)}s
+            chunks in {receipt.elapsedSeconds.toFixed(2)}s
           </div>
         </div>
 
-        <div className="rounded-lg border border-white/[0.08] bg-[#0c1015] p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+        <div className="p-4">
+          <div className="text-[11px] font-medium text-slate-400">
             Provider received
           </div>
-          <div className="font-mono-tabular mt-1.5 text-2xl font-semibold text-cyan-300">
-            {formatMoney(receipt.earnedAmount, receipt.currencySign, 6)}
+          <div className="font-mono-tabular mt-1.5 text-2xl font-semibold text-teal-100">
+            {formatMoney(receipt.earnedAmount, receipt.currencySign, 6, receipt.asset)}
           </div>
           <div className="font-mono-tabular mt-1 text-[11px] text-slate-500">
-            {receipt.earnedStroops} stroops • {receipt.asset}
+            {receipt.earnedStroops} stroops
           </div>
         </div>
 
-        <div className="rounded-lg border border-white/[0.08] bg-[#0c1015] p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+        <div className="p-4">
+          <div className="text-[11px] font-medium text-slate-400">
             Returned to buyer
           </div>
           <div className="font-mono-tabular mt-1.5 text-2xl font-semibold text-emerald-300">
-            {formatMoney(receipt.refundedAmount, receipt.currencySign, 6)}
+            {formatMoney(receipt.refundedAmount, receipt.currencySign, 6, receipt.asset)}
           </div>
           <div className="font-mono-tabular mt-1 text-[11px] text-slate-500">
             {receipt.refundedStroops} stroops returned
           </div>
         </div>
 
-        <div className="rounded-lg border border-white/[0.08] bg-[#0c1015] p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Vouchers settled
+        <div className="p-4">
+          <div className="text-[11px] font-medium text-slate-400">
+            Usage & billing basis
           </div>
-          <div className="font-mono-tabular mt-1.5 text-2xl font-semibold text-white">
-            {receipt.voucherCount}
+          <div className="font-mono-tabular mt-1.5 text-lg font-semibold text-white">
+            {receipt.llmSource === 'upstream'
+              ? `${receipt.upstreamUsage?.completionTokens ?? receipt.tokensDelivered} tok`
+              : 'Simulator'}
           </div>
-          <div className="font-mono-tabular mt-1 text-[11px] text-slate-500">
-            One transaction closed the channel
+          <div className="font-mono-tabular mt-1 truncate text-[11px] text-slate-500">
+            {receipt.billingBasis} · {receipt.llmModel}
           </div>
         </div>
       </div>
@@ -142,7 +150,7 @@ export function SettlementReceiptCard({
           </span>
 
           <span className="inline-flex items-center gap-1.5 text-slate-400">
-            <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+            <ArrowRightLeft className="h-3.5 w-3.5 text-teal-200" aria-hidden="true" />
             <span>Ledger #{receipt.ledgerSequence.toLocaleString()}</span>
             <span
               className={
@@ -151,7 +159,7 @@ export function SettlementReceiptCard({
                   : 'rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200'
               }
             >
-              {isLive ? 'On-Chain Confirmed' : 'Sandbox Simulation'}
+              {isLive ? 'On-Chain Confirmed' : 'Off-chain Receipt Digest'}
             </span>
           </span>
         </div>
@@ -160,19 +168,14 @@ export function SettlementReceiptCard({
           <button
             type="button"
             onClick={handleCopyHash}
-            title="Click to copy full Stellar Testnet transaction hash"
-            aria-label={
-              copiedHash
-                ? 'Transaction hash copied to clipboard'
-                : `Copy Stellar Testnet transaction hash ${receipt.txHash}`
-            }
-            className="font-mono-tabular inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-white"
+            title={isLive ? 'Copy Stellar Testnet transaction hash' : 'Copy off-chain receipt digest'}
+            className="font-mono-tabular inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 transition-colors hover:border-teal-200/40 hover:text-white"
           >
             <span className="text-[10px] font-sans font-medium uppercase tracking-wide text-slate-400">
-              Tx
+              {isLive ? 'Tx' : 'Digest'}
             </span>
-            <span>{truncateMiddle(receipt.txHash, 10, 8)}</span>
-            {copiedHash ? (
+            <span>{truncateMiddle(primaryHash, 10, 8)}</span>
+            {copiedId ? (
               <span className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-emerald-300">
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 Copied
@@ -182,15 +185,29 @@ export function SettlementReceiptCard({
             )}
           </button>
 
-          <a
-            href={receipt.explorerUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25"
-          >
-            <span>{isLive ? 'View on Stellar Expert' : 'View sandbox record'}</span>
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-          </a>
+          {receipt.openExplorerUrl && (
+            <a
+              href={receipt.openExplorerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-teal-200/35 hover:text-teal-100"
+            >
+              <span>Open Tx</span>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          )}
+
+          {isLive && receipt.explorerUrl && (
+            <a
+              href={receipt.explorerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-teal-200/30 bg-teal-200/[0.08] px-3 py-1 text-xs font-semibold text-teal-100 transition-colors hover:bg-teal-200/[0.14]"
+            >
+              <span>Settle Tx</span>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          )}
         </div>
       </div>
     </section>

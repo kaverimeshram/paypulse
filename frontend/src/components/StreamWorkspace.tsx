@@ -1,24 +1,22 @@
-import { AlertTriangle, Check, Copy, FlaskConical, Play, Square, Terminal, Timer, Zap } from 'lucide-react';
+import { AlertTriangle, Check, Copy, FlaskConical, KeyRound, Play, Square, Terminal, Timer } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 import { truncateMiddle, type ApiErrorDetails } from '../api';
-import type { AssetSymbol, ChannelStatus } from '../types';
+import type { AssetSymbol, ChannelStatus, UpstreamUsage } from '../types';
 
 const EXAMPLE_PROMPTS = [
   {
     label: 'Voucher rules',
-    text: 'Explain how PayPulse signs an Ed25519 voucher after every five delivered tokens. Include the amount, nonce, and signature.',
+    text: 'Explain the voucher interval reported by PayPulse, including nonce ordering and client-side Ed25519 signing.',
   },
   {
     label: 'Settlement flow',
-    text: 'Trace a Soroban channel settlement. Show how the latest signed voucher pays the provider and returns unused funds to the buyer.',
+    text: 'Trace a Soroban channel settlement from open_channel_with_key to close_cooperative payout and buyer refund.',
   },
   {
     label: 'Agent budget',
-    text: 'Design an AI agent loop that sets a stablecoin budget, streams a response, and stops before the payment channel runs out.',
+    text: 'Design an AI agent loop that sets a bounded Stellar budget, signs rolling vouchers, and stops on cutoff.',
   },
 ];
-
-const DEPOSIT_PRESETS = [0.01, 0.05, 0.1, 0.25];
 
 interface StreamWorkspaceProps {
   prompt: string;
@@ -36,17 +34,23 @@ interface StreamWorkspaceProps {
   isSettling: boolean;
   canStart: boolean;
   canKill: boolean;
-  realLlmEnabled: boolean;
+  llmSource: 'upstream' | 'simulator';
+  llmModel: string;
+  upstreamUsage: UpstreamUsage | null;
+  buyerAddress: string;
+  isCustomSecret: boolean;
+  isFriendbotFunded: boolean;
+  isFunding: boolean;
+  customSecretInput: string;
+  onCustomSecretInputChange: (val: string) => void;
+  onApplySecret: (secret: string) => void;
+  onFundFriendbot: () => void;
   error: ApiErrorDetails | null;
   onStart: () => void;
   onRetrySandbox: () => void;
   onKill: () => void;
 }
 
-/**
- * Lightweight safe renderer for bold (`**...**`), inline code (`` `...` ``),
- * and fenced code blocks (```...```) with zero dangerouslySetInnerHTML.
- */
 function renderInline(line: string): ReactNode[] {
   const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((part, idx) => {
@@ -61,7 +65,7 @@ function renderInline(line: string): ReactNode[] {
       return (
         <code
           key={idx}
-          className="rounded border border-cyan-500/20 bg-cyan-500/10 px-1.5 py-0.5 font-mono-tabular text-[0.88em] text-cyan-200"
+          className="rounded border border-teal-200/20 bg-teal-200/[0.08] px-1.5 py-0.5 font-mono-tabular text-[0.88em] text-teal-100"
         >
           {part.slice(1, -1)}
         </code>
@@ -80,7 +84,7 @@ function renderFormattedOutput(text: string): ReactNode {
       return (
         <pre
           key={blockIdx}
-          className="my-3 overflow-x-auto rounded-xl border border-slate-700/80 bg-[#05070B] p-3.5 font-mono-tabular text-xs leading-relaxed text-cyan-100"
+          className="my-3 overflow-x-auto rounded-lg border border-white/10 bg-[#080d10] p-3.5 font-mono-tabular text-xs leading-relaxed text-teal-100"
         >
           <code>{inner}</code>
         </pre>
@@ -111,12 +115,12 @@ const STATUS_BADGE: Record<
     dotClass: 'bg-slate-400',
   },
   open: {
-    label: 'Channel Open',
-    className: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200',
-    dotClass: 'bg-cyan-400',
+    label: 'Channel open',
+    className: 'border-teal-200/30 bg-teal-200/[0.08] text-teal-100',
+    dotClass: 'bg-teal-200',
   },
   streaming: {
-    label: 'Streaming Live',
+    label: 'Streaming',
     className: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
     dotClass: 'bg-emerald-400 animate-pulse',
   },
@@ -126,9 +130,9 @@ const STATUS_BADGE: Record<
     dotClass: 'bg-red-400',
   },
   settled: {
-    label: 'Settled On-Chain',
-    className: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200',
-    dotClass: 'bg-cyan-300',
+    label: 'Settled',
+    className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+    dotClass: 'bg-emerald-300',
   },
   timeout: {
     label: 'Timed Out',
@@ -153,16 +157,28 @@ export function StreamWorkspace({
   isSettling,
   canStart,
   canKill,
-  realLlmEnabled,
+  llmSource,
+  llmModel,
+  upstreamUsage,
+  buyerAddress,
+  isCustomSecret,
+  isFriendbotFunded,
+  isFunding,
+  customSecretInput,
+  onCustomSecretInputChange,
+  onApplySecret,
+  onFundFriendbot,
   error,
   onStart,
   onRetrySandbox,
   onKill,
 }: StreamWorkspaceProps) {
   const [copiedBuyer, setCopiedBuyer] = useState(false);
+  const [showWalletTools, setShowWalletTools] = useState(false);
   const badge = STATUS_BADGE[status];
   const tokensPerSec =
     elapsedSeconds > 0.15 ? (tokenCount / elapsedSeconds).toFixed(1) : '0.0';
+  const presets = asset === 'USDC' ? [0.01, 0.05, 0.1, 0.25] : [0.1, 0.5, 1.0, 2.0];
 
   const handleCopyBuyer = async (addr: string) => {
     try {
@@ -176,16 +192,22 @@ export function StreamWorkspace({
 
   return (
     <section
-      aria-label="AI inference prompt and streaming output"
+      aria-label="Inference prompt and streaming output"
       className="flex flex-col gap-5 rounded-xl border border-white/[0.09] bg-[#11161c] p-4 sm:p-5"
     >
       {/* Pane header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Terminal className="h-4 w-4 text-teal-200" aria-hidden="true" />
           <h2 className="text-sm font-semibold text-slate-100">Inference</h2>
-          <span className="rounded border border-white/10 px-2 py-0.5 text-[10px] font-medium text-slate-500">
-            {realLlmEnabled ? 'Live model' : 'Demo model · 60 to 120 ms/token'}
+          <span
+            className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+              llmSource === 'upstream'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : 'border-white/10 text-slate-400'
+            }`}
+          >
+            {llmSource === 'upstream' ? `Live LLM (${llmModel})` : 'Simulator (no LLM key)'}
           </span>
         </div>
 
@@ -195,6 +217,70 @@ export function StreamWorkspace({
           <span className={`h-1.5 w-1.5 rounded-full ${badge.dotClass}`} aria-hidden="true" />
           <span>{badge.label}</span>
         </span>
+      </div>
+
+      {/* Browser buyer key bar */}
+      <div className="flex flex-col gap-2 rounded-lg border border-white/[0.08] bg-[#0c1015] px-3 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-slate-300">
+            <KeyRound className="h-3.5 w-3.5 text-teal-200" aria-hidden="true" />
+            <span className="text-slate-400">Client buyer:</span>
+            <button
+              type="button"
+              onClick={() => void handleCopyBuyer(buyerAddress)}
+              className="font-mono-tabular inline-flex items-center gap-1 rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 text-[11px] text-slate-200 hover:border-teal-200/30"
+            >
+              <span>{truncateMiddle(buyerAddress, 6, 5)}</span>
+              {copiedBuyer ? (
+                <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3 text-slate-400" aria-hidden="true" />
+              )}
+            </button>
+            <span className="text-[10px] text-slate-500">
+              {isCustomSecret ? 'custom key' : isFriendbotFunded ? 'Friendbot funded' : 'session key'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {asset === 'XLM' && (
+              <button
+                type="button"
+                disabled={isFunding || isStreaming}
+                onClick={onFundFriendbot}
+                className="rounded border border-teal-200/25 bg-teal-200/[0.07] px-2 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-200/[0.13] disabled:opacity-50"
+              >
+                {isFunding ? 'Funding…' : 'Fund XLM (Friendbot)'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowWalletTools((v) => !v)}
+              className="rounded border border-white/10 px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200"
+            >
+              {showWalletTools ? 'Hide key' : 'Use S... key'}
+            </button>
+          </div>
+        </div>
+
+        {showWalletTools && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2">
+            <input
+              type="password"
+              value={customSecretInput}
+              onChange={(e) => onCustomSecretInputChange(e.target.value)}
+              placeholder="Optional Testnet secret (S...) kept in browser only"
+              className="font-mono-tabular min-w-[240px] flex-1 rounded border border-white/10 bg-[#080b0f] px-2.5 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-600"
+            />
+            <button
+              type="button"
+              onClick={() => onApplySecret(customSecretInput)}
+              className="rounded bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-slate-100 hover:bg-white/15"
+            >
+              Load locally
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Prompt input */}
@@ -210,7 +296,7 @@ export function StreamWorkspace({
                 type="button"
                 disabled={isStreaming}
                 onClick={() => onPromptChange(preset.text)}
-                className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-white/10 bg-white/[0.025] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-teal-200/30 hover:text-teal-100 disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-white/10 bg-white/[0.025] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-teal-200/30 hover:text-teal-100 disabled:opacity-50"
               >
                 <span>{preset.label}</span>
               </button>
@@ -224,12 +310,11 @@ export function StreamWorkspace({
           value={prompt}
           disabled={isStreaming}
           onChange={(e) => onPromptChange(e.target.value)}
-          placeholder="Enter a prompt. Pay for each token the stream returns."
           className="w-full resize-y rounded-lg border border-white/10 bg-[#0c1015] px-3.5 py-3 text-sm leading-relaxed text-slate-100 placeholder:text-slate-600 focus:border-teal-200/50 focus:outline-none disabled:opacity-65"
         />
       </div>
 
-      {/* Deposit float selector + Start / Kill actions */}
+      {/* Deposit float selector + Start / Stop actions */}
       <div className="flex flex-col gap-3 border-y border-white/[0.08] py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <label
@@ -239,7 +324,7 @@ export function StreamWorkspace({
             Budget ({asset})
           </label>
           <div className="flex items-center gap-1">
-            {DEPOSIT_PRESETS.map((preset) => {
+            {presets.map((preset) => {
               const active = Math.abs(depositAmount - preset) < 1e-9;
               return (
                 <button
@@ -248,7 +333,7 @@ export function StreamWorkspace({
                   disabled={status !== 'idle' && status !== 'settled'}
                   onClick={() => onDepositAmountChange(preset)}
                   className={[
-                    'font-mono-tabular min-h-[40px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    'font-mono-tabular min-h-[38px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
                     active
                       ? 'border-teal-200/35 bg-teal-200/10 text-teal-100'
                       : 'border-white/10 bg-white/[0.025] text-slate-400 hover:text-slate-200',
@@ -288,7 +373,7 @@ export function StreamWorkspace({
             className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg bg-teal-200 px-4 py-2 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-45 sm:flex-initial"
           >
             <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-            <span>{isOpening ? 'Opening…' : 'Start Stream'}</span>
+            <span>{isOpening ? 'Signing escrow…' : 'Start Stream'}</span>
           </button>
 
           <button
@@ -322,23 +407,6 @@ export function StreamWorkspace({
             />
             <div className="space-y-1.5">
               <p className="font-medium leading-relaxed">{error.message}</p>
-              {error.buyerAddress && (
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-200/90">
-                  <span>Buyer to fund ({error.asset ?? asset}):</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyBuyer(error.buyerAddress!)}
-                    className="font-mono-tabular inline-flex items-center gap-1 rounded border border-amber-400/35 bg-amber-950/50 px-1.5 py-0.5 text-[11px] text-amber-100 hover:border-amber-300/70"
-                  >
-                    <span>{truncateMiddle(error.buyerAddress, 8, 6)}</span>
-                    {copiedBuyer ? (
-                      <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 
@@ -347,10 +415,10 @@ export function StreamWorkspace({
               type="button"
               disabled={isOpening || isStreaming}
               onClick={onRetrySandbox}
-              className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition-colors hover:bg-cyan-500/25 disabled:opacity-50"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-teal-200/30 bg-teal-200/[0.08] px-3 py-1.5 text-xs font-semibold text-teal-100 transition-colors hover:bg-teal-200/[0.14] disabled:opacity-50"
             >
-              <FlaskConical className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-              <span>Retry in Sandbox simulation</span>
+              <FlaskConical className="h-3.5 w-3.5 text-teal-200" aria-hidden="true" />
+              <span>Retry in Sandbox</span>
             </button>
           )}
         </div>
@@ -359,22 +427,23 @@ export function StreamWorkspace({
       {/* Live token-by-token output */}
       <div className="flex flex-1 flex-col overflow-hidden rounded-lg border border-white/[0.08] bg-[#0c1015]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5 text-[11px] text-slate-500">
-          <div className="flex items-center gap-4 font-mono-tabular">
+          <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
             <span className="inline-flex items-center gap-1.5">
-              <Zap className="h-3 w-3 text-teal-200" aria-hidden="true" />
-              <strong className="text-slate-200">{tokenCount}</strong> tokens
+              <strong className="text-slate-200">{tokenCount}</strong> chunks
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Timer className="h-3 w-3 text-slate-400" aria-hidden="true" />
               <strong className="text-slate-200">{elapsedSeconds.toFixed(1)}s</strong>
             </span>
             <span>
-              <strong className="text-slate-200">{tokensPerSec}</strong> tok/s
+              <strong className="text-slate-200">{tokensPerSec}</strong> ch/s
             </span>
+            {upstreamUsage && (
+              <span className="text-emerald-300">
+                Upstream usage: <strong>{upstreamUsage.completionTokens}</strong> tok
+              </span>
+            )}
           </div>
-          <span className="text-[10px] tracking-wide text-slate-500 uppercase">
-            Live output
-          </span>
         </div>
 
         <div className="min-h-[300px] flex-1 overflow-y-auto p-4 text-sm leading-7 text-slate-200 sm:min-h-[360px]">
@@ -384,16 +453,9 @@ export function StreamWorkspace({
               {isStreaming && <span className="stream-cursor" aria-hidden="true" />}
             </div>
           ) : (
-            <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-2 text-center text-slate-500">
-              <div className="rounded-full border border-slate-800 bg-slate-900/70 p-3">
-                <Terminal className="h-5 w-5 text-slate-500" aria-hidden="true" />
-              </div>
-              <p className="text-sm font-medium text-slate-300">
-                Stream output will appear here
-              </p>
-              <p className="max-w-sm text-xs text-slate-500">
-                Start a {currencySign}{depositAmount.toFixed(2)} {asset} channel. A signed voucher
-                records usage every five tokens.
+            <div className="flex h-full min-h-[260px] items-center justify-center text-center">
+              <p className="max-w-sm text-sm text-slate-400">
+                Start a stream to see the response and client-signed vouchers here.
               </p>
             </div>
           )}

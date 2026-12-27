@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   getAssetConfig,
   stroopsToUnits,
@@ -16,45 +19,83 @@ import {
   verifyVoucherSignature,
   type Ed25519Keypair,
 } from './crypto.js';
+import { getLlmRuntimeInfo } from './demoLlm.js';
 import {
-  ESTIMATED_TX_FEE_USD,
+  ESTIMATED_TX_FEE_UNITS,
   getConfiguredProviderPublicKey,
   getContractId,
   getSimulatedCurrentLedger,
   getStellarMode,
   isLiveTestnetConfigured,
+  prepareOpenChannelTransaction,
   submitOpenChannelTransaction,
   submitSettlementTransaction,
+  submitSignedOpenChannelXdr,
+  submitTimeoutTransaction,
 } from './stellar.js';
 import type {
   AssetSymbol,
+  BillingBasis,
   ChannelState,
   SettlementReceipt,
   SignedVoucher,
+  UpstreamUsage,
 } from './types.js';
 
 interface InternalChannelRecord {
   state: ChannelState;
-  buyerKeypair: Ed25519Keypair;
+  buyerKeypair: Ed25519Keypair | null; // null in non-custodial mode
   networkId: Buffer;
   onChainChannelIdBig: bigint;
   depositStroopsBig: bigint;
   spentStroopsBig: bigint;
+  acknowledgedStroopsBig: bigint;
   lastVoucherTokenCount: number;
   nonce: number;
   streamStartedAtMs: number | null;
   accumulatedElapsedMs: number;
   activeAbortController: AbortController | null;
+  pendingAckResolvers: Array<() => void>;
 }
+
+interface PendingOpenDraft {
+  draftId: string;
+  asset: AssetSymbol;
+  buyerAddress: string;
+  buyerPublicKeyHex: string;
+  providerAddress: string;
+  tokenAddress: string;
+  contractId: string;
+  depositStroopsBig: bigint;
+  expiryLedger: number;
+  pricePerToken: number;
+  createdAtMs: number;
+}
+
+interface PersistedRecord {
+  state: ChannelState;
+  onChainChannelId: string;
+  depositStroops: string;
+  spentStroops: string;
+  acknowledgedStroops: string;
+  lastVoucherTokenCount: number;
+  nonce: number;
+  accumulatedElapsedMs: number;
+}
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PERSIST_PATH = path.resolve(currentDir, '../data/channels.json');
 
 export class ChannelStore {
   private readonly channels = new Map<string, InternalChannelRecord>();
+  private readonly drafts = new Map<string, PendingOpenDraft>();
   private readonly providerKeypair: Ed25519Keypair;
   private readonly providerAddress: string;
   private readonly networkId: Buffer;
+  private readonly persistPath: string | null;
   private nextOnChainId = 1n;
 
-  constructor() {
+  constructor(options?: { persistPath?: string | null }) {
     this.networkId = computeNetworkId(
       process.env.STELLAR_NETWORK_PASSPHRASE ?? STELLAR_TESTNET_PASSPHRASE,
     );
@@ -65,6 +106,83 @@ export class ChannelStore {
     this.providerAddress =
       getConfiguredProviderPublicKey() ??
       ed25519PublicKeyToStellarAddress(this.providerKeypair.publicKeyRaw);
+
+    if (options && 'persistPath' in options) {
+      this.persistPath = options.persistPath ?? null;
+    } else if (process.env.PAYPULSE_DATA_DIR?.trim()) {
+      this.persistPath = path.join(process.env.PAYPULSE_DATA_DIR.trim(), 'channels.json');
+    } else {
+      this.persistPath = DEFAULT_PERSIST_PATH;
+    }
+
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    if (!this.persistPath || !fs.existsSync(this.persistPath)) return;
+    try {
+      const raw = fs.readFileSync(this.persistPath, 'utf8');
+      const parsed = JSON.parse(raw) as {
+        nextOnChainId?: string;
+        records?: PersistedRecord[];
+      };
+      if (parsed.nextOnChainId) {
+        this.nextOnChainId = BigInt(parsed.nextOnChainId);
+      }
+      for (const item of parsed.records ?? []) {
+        // Any stream left in `streaming` across a process restart becomes `frozen` safely.
+        if (item.state.status === 'streaming') {
+          item.state.status = 'frozen';
+          item.state.frozenAt = item.state.frozenAt ?? new Date().toISOString();
+        }
+        this.channels.set(item.state.channelId, {
+          state: item.state,
+          buyerKeypair: null,
+          networkId: this.networkId,
+          onChainChannelIdBig: BigInt(item.onChainChannelId),
+          depositStroopsBig: BigInt(item.depositStroops),
+          spentStroopsBig: BigInt(item.spentStroops),
+          acknowledgedStroopsBig: BigInt(item.acknowledgedStroops),
+          lastVoucherTokenCount: item.lastVoucherTokenCount,
+          nonce: item.nonce,
+          streamStartedAtMs: null,
+          accumulatedElapsedMs: item.accumulatedElapsedMs,
+          activeAbortController: null,
+          pendingAckResolvers: [],
+        });
+      }
+    } catch {
+      // Do not fail startup on corrupt persistence file.
+    }
+  }
+
+  private persistToDisk(): void {
+    if (!this.persistPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
+      const records: PersistedRecord[] = [];
+      for (const rec of this.channels.values()) {
+        records.push({
+          state: this.cloneState(rec.state),
+          onChainChannelId: rec.onChainChannelIdBig.toString(),
+          depositStroops: rec.depositStroopsBig.toString(),
+          spentStroops: rec.spentStroopsBig.toString(),
+          acknowledgedStroops: rec.acknowledgedStroopsBig.toString(),
+          lastVoucherTokenCount: rec.lastVoucherTokenCount,
+          nonce: rec.nonce,
+          accumulatedElapsedMs: rec.accumulatedElapsedMs,
+        });
+      }
+      const tmp = `${this.persistPath}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ nextOnChainId: this.nextOnChainId.toString(), records }, null, 2),
+        'utf8',
+      );
+      fs.renameSync(tmp, this.persistPath);
+    } catch {
+      // Best-effort persistence.
+    }
   }
 
   getProviderAddress(): string {
@@ -75,25 +193,38 @@ export class ChannelStore {
     return this.networkId.toString('hex');
   }
 
+  private parseBuyerPubKeyHex(hex: string): Buffer {
+    const cleaned = hex.trim().replace(/^0x/, '');
+    if (!/^[a-fA-F0-9]{64}$/.test(cleaned)) {
+      throw new Error('buyerPublicKeyHex must be a 32-byte (64-char) hex Ed25519 public key.');
+    }
+    return Buffer.from(cleaned, 'hex');
+  }
+
   /**
-   * Opens a channel in `testnet-live` mode (submitting `open_channel_with_key`
-   * to Soroban Testnet RPC) when configured, or falls back cleanly to
-   * `testnet-sandbox` mode when env vars are absent.
+   * Step 1 of non-custodial live Testnet channel opening:
+   * builds and simulates an unsigned `open_channel_with_key` XDR for the client to sign.
    */
-  async openChannelAsync(input: {
+  async prepareOpenChannelAsync(input: {
     asset?: string;
     depositAmount?: number;
-    buyerAddress?: string;
-    buyerSeedHex?: string;
+    buyerAddress: string;
+    buyerPublicKeyHex: string;
     expiryOffsetLedgers?: number;
-    forceSandbox?: boolean;
-  }): Promise<ChannelState> {
-    if (input.forceSandbox || !isLiveTestnetConfigured()) {
-      return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) });
-    }
-
-    const assetConfig = getAssetConfig(input.asset ?? 'USDC');
-    const depositAmount = Number(input.depositAmount ?? 0.05);
+  }): Promise<{
+    draftId: string;
+    unsignedXdr: string;
+    buyerAddress: string;
+    providerAddress: string;
+    contractId: string;
+    expiryLedger: number;
+    networkPassphrase: string;
+    asset: AssetSymbol;
+    depositAmount: number;
+    depositStroops: string;
+  }> {
+    const assetConfig = getAssetConfig(input.asset ?? 'XLM');
+    const depositAmount = Number(input.depositAmount ?? (assetConfig.symbol === 'XLM' ? 0.5 : 0.05));
     if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
       throw new Error('Deposit amount must be greater than zero.');
     }
@@ -103,23 +234,193 @@ export class ChannelStore {
       throw new Error('Deposit amount is below 1 stroop precision.');
     }
 
-    const buyerKeypair = input.buyerSeedHex
-      ? keypairFromSeedHex(input.buyerSeedHex)
-      : generateEd25519Keypair();
+    const buyerVoucherPubKeyRaw = this.parseBuyerPubKeyHex(input.buyerPublicKeyHex);
+    const expiryOffset = Math.max(20, Math.floor(input.expiryOffsetLedgers ?? 1_000));
 
-    const expiryOffset = Math.max(100, Math.floor(input.expiryOffsetLedgers ?? 1_000));
+    const prepared = await prepareOpenChannelTransaction({
+      buyerAddress: input.buyerAddress,
+      assetSymbol: assetConfig.symbol,
+      tokenAddress: assetConfig.sacAddress,
+      depositStroops: depositStroopsBig,
+      expiryOffsetLedgers: expiryOffset,
+      buyerVoucherPubKeyRaw,
+    });
+
+    const draftId = `draft_${crypto.randomBytes(6).toString('hex')}`;
+    this.drafts.set(draftId, {
+      draftId,
+      asset: assetConfig.symbol,
+      buyerAddress: prepared.buyerAddress,
+      buyerPublicKeyHex: buyerVoucherPubKeyRaw.toString('hex'),
+      providerAddress: prepared.providerAddress,
+      tokenAddress: assetConfig.sacAddress,
+      contractId: prepared.contractId,
+      depositStroopsBig,
+      expiryLedger: prepared.expiryLedger,
+      pricePerToken: assetConfig.pricePerToken,
+      createdAtMs: Date.now(),
+    });
+
+    return {
+      draftId,
+      unsignedXdr: prepared.unsignedXdr,
+      buyerAddress: prepared.buyerAddress,
+      providerAddress: prepared.providerAddress,
+      contractId: prepared.contractId,
+      expiryLedger: prepared.expiryLedger,
+      networkPassphrase: prepared.networkPassphrase,
+      asset: assetConfig.symbol,
+      depositAmount: stroopsToUnits(depositStroopsBig),
+      depositStroops: depositStroopsBig.toString(),
+    };
+  }
+
+  /**
+   * Step 2 of non-custodial live Testnet channel opening:
+   * submits the client-signed `open_channel_with_key` XDR to Soroban Testnet.
+   */
+  async submitSignedOpenAsync(input: {
+    draftId: string;
+    signedXdr: string;
+  }): Promise<ChannelState> {
+    const draft = this.drafts.get(input.draftId);
+    if (!draft) {
+      throw new Error(`Open channel draft "${input.draftId}" not found or expired.`);
+    }
+
+    const liveOpen = await submitSignedOpenChannelXdr({
+      signedXdr: input.signedXdr,
+      assetSymbol: draft.asset,
+      buyerAddress: draft.buyerAddress,
+      providerAddress: draft.providerAddress,
+      tokenAddress: draft.tokenAddress,
+      contractId: draft.contractId,
+      expiryLedger: draft.expiryLedger,
+      depositStroops: draft.depositStroopsBig,
+      buyerPublicKeyHex: draft.buyerPublicKeyHex,
+    });
+
+    this.drafts.delete(input.draftId);
+    const runtime = getLlmRuntimeInfo();
+    const shortRand = crypto.randomBytes(4).toString('hex');
+    const channelId = `pp_${draft.asset.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
+
+    const state: ChannelState = {
+      channelId,
+      onChainChannelId: liveOpen.onChainChannelId.toString(),
+      asset: draft.asset,
+      buyerAddress: liveOpen.buyerAddress,
+      buyerPublicKeyHex: draft.buyerPublicKeyHex,
+      providerAddress: liveOpen.providerAddress,
+      tokenAddress: draft.tokenAddress,
+      contractId: liveOpen.contractId,
+      network: 'stellar-testnet',
+      mode: 'testnet-live',
+      nonCustodial: true,
+      depositAmount: stroopsToUnits(draft.depositStroopsBig),
+      depositStroops: draft.depositStroopsBig.toString(),
+      spentAmount: 0,
+      spentStroops: '0',
+      remainingAmount: stroopsToUnits(draft.depositStroopsBig),
+      remainingStroops: draft.depositStroopsBig.toString(),
+      tokenCount: 0,
+      acknowledgedTokens: 0,
+      elapsedSeconds: 0,
+      pricePerToken: draft.pricePerToken,
+      expiryLedger: liveOpen.expiryLedger,
+      status: 'open',
+      vouchers: [],
+      latestVoucher: null,
+      llmSource: runtime.llmSource,
+      llmModel: runtime.llmModel,
+      upstreamUsage: null,
+      frozenAt: null,
+      settledAt: null,
+      openTxHash: liveOpen.txHash,
+      openExplorerUrl: liveOpen.explorerUrl,
+      txHash: null,
+      explorerUrl: null,
+      receiptDigest: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.channels.set(channelId, {
+      state,
+      buyerKeypair: null,
+      networkId: this.networkId,
+      onChainChannelIdBig: liveOpen.onChainChannelId,
+      depositStroopsBig: draft.depositStroopsBig,
+      spentStroopsBig: 0n,
+      acknowledgedStroopsBig: 0n,
+      lastVoucherTokenCount: 0,
+      nonce: 0,
+      streamStartedAtMs: null,
+      accumulatedElapsedMs: 0,
+      activeAbortController: null,
+      pendingAckResolvers: [],
+    });
+
+    this.persistToDisk();
+    return this.cloneState(state);
+  }
+
+  /**
+   * Opens a sandbox channel (optionally non-custodial when `buyerPublicKeyHex` is provided),
+   * or falls back to legacy `BUYER_SECRET_KEY` live harness only when explicitly configured.
+   */
+  async openChannelAsync(input: {
+    asset?: string;
+    depositAmount?: number;
+    buyerAddress?: string;
+    buyerPublicKeyHex?: string;
+    buyerSeedHex?: string;
+    expiryOffsetLedgers?: number;
+    forceSandbox?: boolean;
+  }): Promise<ChannelState> {
+    if (input.forceSandbox || !isLiveTestnetConfigured()) {
+      return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) });
+    }
+
+    const assetConfig = getAssetConfig(input.asset ?? 'XLM');
+    const depositAmount = Number(input.depositAmount ?? (assetConfig.symbol === 'XLM' ? 0.5 : 0.05));
+    if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
+      throw new Error('Deposit amount must be greater than zero.');
+    }
+
+    const depositStroopsBig = unitsToStroops(depositAmount);
+    if (depositStroopsBig <= 0n) {
+      throw new Error('Deposit amount is below 1 stroop precision.');
+    }
+
+    const buyerKeypair = input.buyerPublicKeyHex
+      ? null
+      : input.buyerSeedHex
+        ? keypairFromSeedHex(input.buyerSeedHex)
+        : generateEd25519Keypair();
+
+    const buyerPublicKeyRaw = input.buyerPublicKeyHex
+      ? this.parseBuyerPubKeyHex(input.buyerPublicKeyHex)
+      : buyerKeypair!.publicKeyRaw;
+
+    const expiryOffset = Math.max(20, Math.floor(input.expiryOffsetLedgers ?? 1_000));
     const liveOpen = await submitOpenChannelTransaction({
       assetSymbol: assetConfig.symbol,
       tokenAddress: assetConfig.sacAddress,
       depositStroops: depositStroopsBig,
       expiryOffsetLedgers: expiryOffset,
-      buyerVoucherPubKeyRaw: buyerKeypair.publicKeyRaw,
+      buyerVoucherPubKeyRaw: buyerPublicKeyRaw,
     });
 
     if (!liveOpen) {
+      if (!input.forceSandbox) {
+        throw new Error(
+          'Live Testnet open requires either client-signed XDR (/api/channel/prepare-open -> /api/channel/submit-open) or forceSandbox: true.',
+        );
+      }
       return this.openChannel(input);
     }
 
+    const runtime = getLlmRuntimeInfo();
     const shortRand = crypto.randomBytes(4).toString('hex');
     const channelId = `pp_${assetConfig.symbol.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
 
@@ -128,12 +429,13 @@ export class ChannelStore {
       onChainChannelId: liveOpen.onChainChannelId.toString(),
       asset: assetConfig.symbol as AssetSymbol,
       buyerAddress: liveOpen.buyerAddress,
-      buyerPublicKeyHex: buyerKeypair.publicKeyHex,
+      buyerPublicKeyHex: buyerPublicKeyRaw.toString('hex'),
       providerAddress: liveOpen.providerAddress,
       tokenAddress: assetConfig.sacAddress,
       contractId: liveOpen.contractId,
       network: 'stellar-testnet',
       mode: 'testnet-live',
+      nonCustodial: Boolean(input.buyerPublicKeyHex),
       depositAmount: stroopsToUnits(depositStroopsBig),
       depositStroops: depositStroopsBig.toString(),
       spentAmount: 0,
@@ -141,18 +443,23 @@ export class ChannelStore {
       remainingAmount: stroopsToUnits(depositStroopsBig),
       remainingStroops: depositStroopsBig.toString(),
       tokenCount: 0,
+      acknowledgedTokens: 0,
       elapsedSeconds: 0,
       pricePerToken: assetConfig.pricePerToken,
       expiryLedger: liveOpen.expiryLedger,
       status: 'open',
       vouchers: [],
       latestVoucher: null,
+      llmSource: runtime.llmSource,
+      llmModel: runtime.llmModel,
+      upstreamUsage: null,
       frozenAt: null,
       settledAt: null,
       openTxHash: liveOpen.txHash,
       openExplorerUrl: liveOpen.explorerUrl,
       txHash: null,
       explorerUrl: null,
+      receiptDigest: null,
       createdAt: new Date().toISOString(),
     };
 
@@ -163,13 +470,16 @@ export class ChannelStore {
       onChainChannelIdBig: liveOpen.onChainChannelId,
       depositStroopsBig,
       spentStroopsBig: 0n,
+      acknowledgedStroopsBig: 0n,
       lastVoucherTokenCount: 0,
       nonce: 0,
       streamStartedAtMs: null,
       accumulatedElapsedMs: 0,
       activeAbortController: null,
+      pendingAckResolvers: [],
     });
 
+    this.persistToDisk();
     return this.cloneState(state);
   }
 
@@ -177,12 +487,13 @@ export class ChannelStore {
     asset?: string;
     depositAmount?: number;
     buyerAddress?: string;
+    buyerPublicKeyHex?: string;
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
     forceSandbox?: boolean;
   }): ChannelState {
-    const assetConfig = getAssetConfig(input.asset ?? 'USDC');
-    const depositAmount = Number(input.depositAmount ?? 0.05);
+    const assetConfig = getAssetConfig(input.asset ?? 'XLM');
+    const depositAmount = Number(input.depositAmount ?? (assetConfig.symbol === 'XLM' ? 0.5 : 0.05));
     if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
       throw new Error('Deposit amount must be greater than zero.');
     }
@@ -192,13 +503,20 @@ export class ChannelStore {
       throw new Error('Deposit amount is below 1 stroop precision.');
     }
 
-    const buyerKeypair = input.buyerSeedHex
-      ? keypairFromSeedHex(input.buyerSeedHex)
-      : generateEd25519Keypair();
+    const nonCustodial = Boolean(input.buyerPublicKeyHex);
+    const buyerKeypair = nonCustodial
+      ? null
+      : input.buyerSeedHex
+        ? keypairFromSeedHex(input.buyerSeedHex)
+        : generateEd25519Keypair();
+
+    const buyerPublicKeyRaw = nonCustodial
+      ? this.parseBuyerPubKeyHex(input.buyerPublicKeyHex!)
+      : buyerKeypair!.publicKeyRaw;
 
     const buyerAddress =
       input.buyerAddress?.trim() ||
-      ed25519PublicKeyToStellarAddress(buyerKeypair.publicKeyRaw);
+      ed25519PublicKeyToStellarAddress(buyerPublicKeyRaw);
 
     const onChainChannelIdBig = this.nextOnChainId;
     this.nextOnChainId += 1n;
@@ -206,19 +524,21 @@ export class ChannelStore {
     const shortRand = crypto.randomBytes(4).toString('hex');
     const channelId = `pp_${assetConfig.symbol.toLowerCase()}_${onChainChannelIdBig.toString()}_${shortRand}`;
     const currentLedger = getSimulatedCurrentLedger();
-    const expiryOffset = Math.max(100, Math.floor(input.expiryOffsetLedgers ?? 1_000));
+    const expiryOffset = Math.max(20, Math.floor(input.expiryOffsetLedgers ?? 1_000));
+    const runtime = getLlmRuntimeInfo();
 
     const state: ChannelState = {
       channelId,
       onChainChannelId: onChainChannelIdBig.toString(),
       asset: assetConfig.symbol as AssetSymbol,
       buyerAddress,
-      buyerPublicKeyHex: buyerKeypair.publicKeyHex,
+      buyerPublicKeyHex: buyerPublicKeyRaw.toString('hex'),
       providerAddress: this.getProviderAddress(),
       tokenAddress: assetConfig.sacAddress,
       contractId: getContractId(),
       network: 'stellar-testnet',
       mode: input.forceSandbox ? 'testnet-sandbox' : getStellarMode(),
+      nonCustodial,
       depositAmount: stroopsToUnits(depositStroopsBig),
       depositStroops: depositStroopsBig.toString(),
       spentAmount: 0,
@@ -226,16 +546,23 @@ export class ChannelStore {
       remainingAmount: stroopsToUnits(depositStroopsBig),
       remainingStroops: depositStroopsBig.toString(),
       tokenCount: 0,
+      acknowledgedTokens: 0,
       elapsedSeconds: 0,
       pricePerToken: assetConfig.pricePerToken,
       expiryLedger: currentLedger + expiryOffset,
       status: 'open',
       vouchers: [],
       latestVoucher: null,
+      llmSource: runtime.llmSource,
+      llmModel: runtime.llmModel,
+      upstreamUsage: null,
       frozenAt: null,
       settledAt: null,
+      openTxHash: null,
+      openExplorerUrl: null,
       txHash: null,
       explorerUrl: null,
+      receiptDigest: null,
       createdAt: new Date().toISOString(),
     };
 
@@ -246,13 +573,16 @@ export class ChannelStore {
       onChainChannelIdBig,
       depositStroopsBig,
       spentStroopsBig: 0n,
+      acknowledgedStroopsBig: 0n,
       lastVoucherTokenCount: 0,
       nonce: 0,
       streamStartedAtMs: null,
       accumulatedElapsedMs: 0,
       activeAbortController: null,
+      pendingAckResolvers: [],
     });
 
+    this.persistToDisk();
     return this.cloneState(state);
   }
 
@@ -282,9 +612,37 @@ export class ChannelStore {
     rec.streamStartedAtMs = Date.now();
     rec.state.status = 'streaming';
     rec.state.frozenAt = null;
+    this.persistToDisk();
     return controller;
   }
 
+  recordUpstreamUsage(channelId: string, usage: UpstreamUsage): void {
+    const rec = this.channels.get(channelId);
+    if (!rec) return;
+    rec.state.upstreamUsage = usage;
+
+    // Reconcile billable stroops against upstream completion_tokens without dropping below
+    // any already-signed rolling voucher commitment or exceeding channel deposit.
+    const assetConfig = getAssetConfig(rec.state.asset);
+    const usageStroops = BigInt(Math.max(0, usage.completionTokens)) * assetConfig.pricePerTokenStroops;
+    const cappedUsageStroops = usageStroops > rec.depositStroopsBig ? rec.depositStroopsBig : usageStroops;
+    const reconciledStroops =
+      cappedUsageStroops < rec.acknowledgedStroopsBig ? rec.acknowledgedStroopsBig : cappedUsageStroops;
+
+    rec.spentStroopsBig = reconciledStroops;
+    const remainingStroopsBig = rec.depositStroopsBig - reconciledStroops;
+    rec.state.spentStroops = reconciledStroops.toString();
+    rec.state.spentAmount = stroopsToUnits(reconciledStroops);
+    rec.state.remainingStroops = remainingStroopsBig.toString();
+    rec.state.remainingAmount = stroopsToUnits(remainingStroopsBig);
+    this.persistToDisk();
+  }
+
+  /**
+   * Records one streamed chunk. In non-custodial mode, does NOT sign on the client's behalf;
+   * instead signals `needsClientVoucher` every `VOUCHER_INTERVAL_TOKENS` so the client submits
+   * a locally signed PAYPULSE_V1 commitment.
+   */
   recordToken(channelId: string): {
     tokenCount: number;
     elapsedSeconds: number;
@@ -293,6 +651,12 @@ export class ChannelStore {
     remainingAmount: number;
     remainingStroops: string;
     voucher: SignedVoucher | null;
+    needsClientVoucher: {
+      nextNonce: number;
+      amountStroops: string;
+      messageHex: string;
+      tokenCount: number;
+    } | null;
     exhausted: boolean;
   } {
     const rec = this.requireRecord(channelId);
@@ -300,9 +664,10 @@ export class ChannelStore {
     const nextSpentStroops = rec.spentStroopsBig + assetConfig.pricePerTokenStroops;
 
     if (nextSpentStroops > rec.depositStroopsBig) {
-      // Float exhausted: emit final voucher for any un-vouchered delivered tokens before halting.
       const voucher =
-        rec.state.tokenCount > rec.lastVoucherTokenCount ? this.emitVoucher(rec) : null;
+        !rec.state.nonCustodial && rec.state.tokenCount > rec.lastVoucherTokenCount
+          ? this.emitServerTestVoucher(rec)
+          : null;
       return {
         tokenCount: rec.state.tokenCount,
         elapsedSeconds: this.computeElapsedSeconds(rec),
@@ -311,6 +676,7 @@ export class ChannelStore {
         remainingAmount: stroopsToUnits(rec.depositStroopsBig - rec.spentStroopsBig),
         remainingStroops: (rec.depositStroopsBig - rec.spentStroopsBig).toString(),
         voucher,
+        needsClientVoucher: null,
         exhausted: true,
       };
     }
@@ -328,11 +694,49 @@ export class ChannelStore {
     rec.state.elapsedSeconds = elapsedSeconds;
 
     let voucher: SignedVoucher | null = null;
+    let needsClientVoucher: {
+      nextNonce: number;
+      amountStroops: string;
+      messageHex: string;
+      tokenCount: number;
+    } | null = null;
+
     if (rec.state.tokenCount % VOUCHER_INTERVAL_TOKENS === 0) {
-      voucher = this.emitVoucher(rec);
+      if (rec.state.nonCustodial) {
+        const nextNonce = rec.nonce + 1;
+        const msg = buildVoucherMessage({
+          networkId: rec.networkId,
+          onChainChannelId: rec.onChainChannelIdBig,
+          amountStroops: rec.spentStroopsBig,
+          nonce: BigInt(nextNonce),
+        });
+        needsClientVoucher = {
+          nextNonce,
+          amountStroops: rec.spentStroopsBig.toString(),
+          messageHex: msg.toString('hex'),
+          tokenCount: rec.state.tokenCount,
+        };
+      } else {
+        voucher = this.emitServerTestVoucher(rec);
+      }
     }
 
     const exhausted = remainingStroopsBig < assetConfig.pricePerTokenStroops;
+    if (exhausted && rec.state.nonCustodial && !needsClientVoucher && rec.spentStroopsBig > rec.acknowledgedStroopsBig) {
+      const nextNonce = rec.nonce + 1;
+      const msg = buildVoucherMessage({
+        networkId: rec.networkId,
+        onChainChannelId: rec.onChainChannelIdBig,
+        amountStroops: rec.spentStroopsBig,
+        nonce: BigInt(nextNonce),
+      });
+      needsClientVoucher = {
+        nextNonce,
+        amountStroops: rec.spentStroopsBig.toString(),
+        messageHex: msg.toString('hex'),
+        tokenCount: rec.state.tokenCount,
+      };
+    }
 
     return {
       tokenCount: rec.state.tokenCount,
@@ -342,11 +746,181 @@ export class ChannelStore {
       remainingAmount: rec.state.remainingAmount,
       remainingStroops: rec.state.remainingStroops,
       voucher,
+      needsClientVoucher,
       exhausted,
     };
   }
 
-  finishStream(channelId: string, reason: 'completed' | 'aborted' | 'exhausted'): {
+  /**
+   * Builds the next valid canonical 75-byte voucher challenge for the client to sign
+   * (e.g. for trailing chunks on Stop or 0-spend cooperative close).
+   */
+  buildNextVoucherChallenge(channelId: string): {
+    nextNonce: number;
+    amountStroops: string;
+    messageHex: string;
+    tokenCount: number;
+  } {
+    const rec = this.requireRecord(channelId);
+    const nextNonce = rec.nonce + 1;
+    const msg = buildVoucherMessage({
+      networkId: rec.networkId,
+      onChainChannelId: rec.onChainChannelIdBig,
+      amountStroops: rec.spentStroopsBig,
+      nonce: BigInt(nextNonce),
+    });
+    return {
+      nextNonce,
+      amountStroops: rec.spentStroopsBig.toString(),
+      messageHex: msg.toString('hex'),
+      tokenCount: rec.state.tokenCount,
+    };
+  }
+
+  /**
+   * Verifies and records a buyer-signed PAYPULSE_V1 micro-voucher sent by the client.
+   */
+  submitClientVoucher(input: {
+    channelId: string;
+    nonce: number;
+    amountStroops: string;
+    signatureHex: string;
+    tokenCount?: number;
+  }): { voucher: SignedVoucher; channel: ChannelState } {
+    const rec = this.requireRecord(input.channelId);
+    if (rec.state.status === 'settled' || rec.state.status === 'timeout') {
+      throw new Error(`Channel "${input.channelId}" is already ${rec.state.status}.`);
+    }
+
+    const nonce = Number(input.nonce);
+    if (!Number.isInteger(nonce) || nonce <= rec.nonce) {
+      throw new Error(`Invalid nonce ${input.nonce}: expected > ${rec.nonce}.`);
+    }
+
+    const amountStroopsBig = BigInt(input.amountStroops);
+    if (amountStroopsBig < 0n || amountStroopsBig > rec.depositStroopsBig) {
+      throw new Error(`Voucher amount ${input.amountStroops} exceeds channel deposit ${rec.depositStroopsBig}.`);
+    }
+    if (amountStroopsBig < rec.acknowledgedStroopsBig) {
+      throw new Error(`Voucher amount must be monotonic (>= ${rec.acknowledgedStroopsBig}).`);
+    }
+
+    const canonicalMessage = buildVoucherMessage({
+      networkId: rec.networkId,
+      onChainChannelId: rec.onChainChannelIdBig,
+      amountStroops: amountStroopsBig,
+      nonce: BigInt(nonce),
+    });
+    const messageHex = canonicalMessage.toString('hex');
+    const signatureHex = input.signatureHex.trim().replace(/^0x/, '');
+
+    const verified = verifyVoucherSignature({
+      publicKeyHex: rec.state.buyerPublicKeyHex,
+      messageHex,
+      signatureHex,
+    });
+
+    if (!verified) {
+      throw new Error('Client Ed25519 voucher signature failed verification against bound buyerPublicKeyHex.');
+    }
+
+    const assetConfig = getAssetConfig(rec.state.asset);
+    const coveredTokens =
+      input.tokenCount !== undefined
+        ? Math.min(rec.state.tokenCount, input.tokenCount)
+        : Number(amountStroopsBig / assetConfig.pricePerTokenStroops);
+
+    const deltaTokens = Math.max(0, coveredTokens - rec.lastVoucherTokenCount);
+    rec.nonce = nonce;
+    rec.acknowledgedStroopsBig = amountStroopsBig;
+    rec.lastVoucherTokenCount = coveredTokens;
+    rec.state.acknowledgedTokens = coveredTokens;
+
+    const voucher: SignedVoucher = {
+      nonce,
+      channelId: rec.state.channelId,
+      onChainChannelId: rec.state.onChainChannelId,
+      asset: rec.state.asset,
+      tokenCount: coveredTokens,
+      cumulativeCost: stroopsToUnits(amountStroopsBig),
+      amountStroops: amountStroopsBig.toString(),
+      deltaTokens,
+      timestamp: new Date().toISOString(),
+      networkIdHex: rec.networkId.toString('hex'),
+      messageHex,
+      signatureHex,
+      publicKeyHex: rec.state.buyerPublicKeyHex,
+      verified: true,
+      signer: 'client',
+    };
+
+    rec.state.vouchers.push(voucher);
+    rec.state.latestVoucher = voucher;
+
+    // Wake any SSE generator waiting for this voucher acknowledgment.
+    const waiters = rec.pendingAckResolvers.splice(0, rec.pendingAckResolvers.length);
+    for (const resolve of waiters) resolve();
+
+    this.persistToDisk();
+    return {
+      voucher,
+      channel: this.cloneState(rec.state),
+    };
+  }
+
+  /**
+   * Pauses SSE generation until `acknowledgedStroopsBig >= targetStroops` or timeout/abort.
+   */
+  waitForVoucherAck(
+    channelId: string,
+    targetStroops: bigint,
+    signal: AbortSignal,
+    timeoutMs = 8_000,
+  ): Promise<boolean> {
+    const rec = this.requireRecord(channelId);
+    if (rec.acknowledgedStroopsBig >= targetStroops) return Promise.resolve(true);
+    if (signal.aborted) return Promise.resolve(false);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+      };
+      const check = () => {
+        if (settled) return;
+        if (rec.acknowledgedStroopsBig >= targetStroops) {
+          settled = true;
+          cleanup();
+          resolve(true);
+        } else if (signal.aborted) {
+          settled = true;
+          cleanup();
+          resolve(false);
+        }
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(rec.acknowledgedStroopsBig >= targetStroops);
+      }, timeoutMs);
+
+      signal.addEventListener('abort', onAbort, { once: true });
+      rec.pendingAckResolvers.push(check);
+    });
+  }
+
+  finishStream(
+    channelId: string,
+    reason: 'completed' | 'aborted' | 'exhausted' | 'voucher-timeout',
+  ): {
     state: ChannelState;
     finalVoucher: SignedVoucher | null;
   } {
@@ -358,10 +932,9 @@ export class ChannelStore {
     rec.state.elapsedSeconds = Number((rec.accumulatedElapsedMs / 1000).toFixed(2));
     rec.activeAbortController = null;
 
-    // Always capture any trailing tokens (< VOUCHER_INTERVAL_TOKENS) into a final signed voucher.
     let finalVoucher: SignedVoucher | null = null;
-    if (rec.state.tokenCount > rec.lastVoucherTokenCount && rec.spentStroopsBig > 0n) {
-      finalVoucher = this.emitVoucher(rec);
+    if (!rec.state.nonCustodial && rec.state.tokenCount > rec.lastVoucherTokenCount && rec.spentStroopsBig > 0n) {
+      finalVoucher = this.emitServerTestVoucher(rec);
     }
 
     if (rec.state.status === 'streaming') {
@@ -371,17 +944,13 @@ export class ChannelStore {
       }
     }
 
+    this.persistToDisk();
     return {
       state: this.cloneState(rec.state),
       finalVoucher,
     };
   }
 
-  /**
-   * Instant circuit breaker (`POST /api/channel/stop`).
-   * Aborts the active SSE generator immediately, commits elapsed time, and freezes
-   * the latest cryptographically signed micro-voucher.
-   */
   stopChannel(channelId: string): {
     channel: ChannelState;
     frozenVoucher: SignedVoucher | null;
@@ -406,15 +975,14 @@ export class ChannelStore {
     }
     rec.state.elapsedSeconds = Number((rec.accumulatedElapsedMs / 1000).toFixed(2));
 
-    // Freeze the latest voucher — if tokens were delivered since the last 5-token checkpoint,
-    // seal them cleanly into the final frozen voucher so provider & buyer agree to the exact stroop.
     let frozenVoucher = rec.state.latestVoucher;
-    if (rec.state.tokenCount > rec.lastVoucherTokenCount && rec.spentStroopsBig > 0n) {
-      frozenVoucher = this.emitVoucher(rec);
+    if (!rec.state.nonCustodial && rec.state.tokenCount > rec.lastVoucherTokenCount && rec.spentStroopsBig > 0n) {
+      frozenVoucher = this.emitServerTestVoucher(rec);
     }
 
     rec.state.status = 'frozen';
     rec.state.frozenAt = new Date().toISOString();
+    this.persistToDisk();
 
     return {
       channel: this.cloneState(rec.state),
@@ -424,28 +992,48 @@ export class ChannelStore {
 
   /**
    * Single batched settlement (`POST /api/channel/settle`).
-   * Verifies the highest-nonce Ed25519 voucher, computes earned vs. refunded balances,
-   * and executes one atomic close transaction (sandbox or live Testnet hook).
+   * Accepts an optional final client-signed voucher (for trailing/zero-spend close in non-custodial mode).
    */
-  async settleChannel(channelId: string): Promise<SettlementReceipt> {
+  async settleChannel(
+    channelId: string,
+    finalClientVoucher?: {
+      nonce: number;
+      amountStroops: string;
+      signatureHex: string;
+      tokenCount?: number;
+    },
+  ): Promise<SettlementReceipt> {
     const rec = this.requireRecord(channelId);
-    if (rec.state.status === 'settled' && rec.state.txHash && rec.state.explorerUrl) {
+    if (rec.state.status === 'settled' && rec.state.receiptDigest) {
       return this.buildReceiptFromSettled(rec);
     }
     if (rec.state.status === 'timeout') {
       throw new Error(`Channel "${channelId}" was already closed via timeout.`);
     }
 
-    // Ensure stream is halted before settlement.
     if (rec.activeAbortController || rec.state.status === 'streaming') {
       this.stopChannel(channelId);
     }
 
-    // If channel had 0 tokens delivered, issue a valid zero-amount nonce=1 close voucher
-    // so the buyer receives a clean 100% refund in a single transaction.
+    if (finalClientVoucher) {
+      this.submitClientVoucher({
+        channelId,
+        nonce: finalClientVoucher.nonce,
+        amountStroops: finalClientVoucher.amountStroops,
+        signatureHex: finalClientVoucher.signatureHex,
+        tokenCount: finalClientVoucher.tokenCount,
+      });
+    }
+
     let finalVoucher = rec.state.latestVoucher;
-    if (!finalVoucher || rec.state.tokenCount > rec.lastVoucherTokenCount) {
-      finalVoucher = this.emitVoucher(rec);
+    if (!rec.state.nonCustodial) {
+      if (!finalVoucher || rec.state.tokenCount > rec.lastVoucherTokenCount) {
+        finalVoucher = this.emitServerTestVoucher(rec);
+      }
+    } else if (!finalVoucher) {
+      throw new Error(
+        'Non-custodial channel has no client-signed voucher yet. Provide finalClientVoucher to settle.',
+      );
     }
 
     const signatureVerified = verifyVoucherSignature({
@@ -475,12 +1063,49 @@ export class ChannelStore {
     rec.state.settledAt = new Date().toISOString();
     rec.state.txHash = tx.txHash;
     rec.state.explorerUrl = tx.explorerUrl;
+    rec.state.receiptDigest = tx.receiptDigest;
     rec.state.spentStroops = earnedStroopsBig.toString();
     rec.state.spentAmount = stroopsToUnits(earnedStroopsBig);
     rec.state.remainingStroops = refundedStroopsBig.toString();
     rec.state.remainingAmount = stroopsToUnits(refundedStroopsBig);
+    this.persistToDisk();
 
     return this.buildReceiptFromSettled(rec, tx.ledgerSequence, signatureVerified);
+  }
+
+  async timeoutChannel(channelId: string): Promise<{
+    channel: ChannelState;
+    txHash: string | null;
+    explorerUrl: string | null;
+    ledgerSequence: number;
+  }> {
+    const rec = this.requireRecord(channelId);
+    if (rec.state.status === 'settled') {
+      throw new Error(`Channel "${channelId}" is already settled.`);
+    }
+    if (rec.state.status === 'timeout') {
+      return {
+        channel: this.cloneState(rec.state),
+        txHash: rec.state.txHash,
+        explorerUrl: rec.state.explorerUrl,
+        ledgerSequence: rec.state.expiryLedger,
+      };
+    }
+
+    const result = await submitTimeoutTransaction(rec.state);
+    rec.state.status = 'timeout';
+    rec.state.txHash = result.txHash;
+    rec.state.explorerUrl = result.explorerUrl;
+    rec.state.spentStroops = '0';
+    rec.state.spentAmount = 0;
+    rec.state.remainingStroops = rec.depositStroopsBig.toString();
+    rec.state.remainingAmount = stroopsToUnits(rec.depositStroopsBig);
+    this.persistToDisk();
+
+    return {
+      channel: this.cloneState(rec.state),
+      ...result,
+    };
   }
 
   private buildReceiptFromSettled(
@@ -495,11 +1120,21 @@ export class ChannelStore {
     const refundedStroopsBig = rec.depositStroopsBig - earnedStroopsBig;
 
     const naiveCount = Math.max(1, voucherCount);
-    const estimatedNaiveFeesUsd = Number((naiveCount * ESTIMATED_TX_FEE_USD).toFixed(6));
+    const estimatedNaiveFeesUnits = Number((naiveCount * ESTIMATED_TX_FEE_UNITS).toFixed(6));
     const feeSavingsPercent =
       voucherCount > 1
         ? Number((((voucherCount - 1) / voucherCount) * 100).toFixed(1))
         : 0;
+
+    let billingBasis: BillingBasis = 'streamed-chunks';
+    if (rec.state.upstreamUsage) {
+      const targetUsageStroops =
+        BigInt(Math.max(0, rec.state.upstreamUsage.completionTokens)) * assetConfig.pricePerTokenStroops;
+      const cappedTarget =
+        targetUsageStroops > rec.depositStroopsBig ? rec.depositStroopsBig : targetUsageStroops;
+      billingBasis =
+        earnedStroopsBig === cappedTarget ? 'upstream-completion-tokens' : 'rolling-voucher-floor';
+    }
 
     return {
       channelId: rec.state.channelId,
@@ -510,29 +1145,42 @@ export class ChannelStore {
       providerAddress: rec.state.providerAddress,
       contractId: rec.state.contractId,
       mode: rec.state.mode,
+      nonCustodial: rec.state.nonCustodial,
       depositAmount: rec.state.depositAmount,
       earnedAmount: stroopsToUnits(earnedStroopsBig),
       earnedStroops: earnedStroopsBig.toString(),
       refundedAmount: stroopsToUnits(refundedStroopsBig),
       refundedStroops: refundedStroopsBig.toString(),
       tokensDelivered: rec.state.tokenCount,
+      acknowledgedTokens: rec.state.acknowledgedTokens,
+      llmSource: rec.state.llmSource,
+      llmModel: rec.state.llmModel,
+      upstreamUsage: rec.state.upstreamUsage,
+      billingBasis,
       elapsedSeconds: rec.state.elapsedSeconds,
       voucherCount,
       finalNonce: voucher?.nonce ?? 0,
+      finalMessageHex: voucher?.messageHex ?? '',
       finalSignatureHex: voucher?.signatureHex ?? '',
       signatureVerified,
       settlementRatioLabel: `1 On-Chain Settlement vs. ${voucherCount} Off-Chain Micro-Voucher${voucherCount === 1 ? '' : 's'}`,
-      estimatedSingleTxFeeUsd: ESTIMATED_TX_FEE_USD,
-      estimatedNaiveFeesUsd,
+      estimatedSingleTxFeeUnits: ESTIMATED_TX_FEE_UNITS,
+      estimatedNaiveFeesUnits,
       feeSavingsPercent,
-      txHash: rec.state.txHash ?? '',
-      explorerUrl: rec.state.explorerUrl ?? '',
+      openTxHash: rec.state.openTxHash,
+      openExplorerUrl: rec.state.openExplorerUrl,
+      txHash: rec.state.txHash,
+      explorerUrl: rec.state.explorerUrl,
+      receiptDigest: rec.state.receiptDigest ?? '',
       ledgerSequence,
       settledAt: rec.state.settledAt ?? new Date().toISOString(),
     };
   }
 
-  private emitVoucher(rec: InternalChannelRecord): SignedVoucher {
+  private emitServerTestVoucher(rec: InternalChannelRecord): SignedVoucher {
+    if (!rec.buyerKeypair) {
+      throw new Error('Cannot server-sign voucher for a non-custodial channel.');
+    }
     rec.nonce += 1;
     const deltaTokens = rec.state.tokenCount - rec.lastVoucherTokenCount;
     rec.lastVoucherTokenCount = rec.state.tokenCount;
@@ -554,6 +1202,9 @@ export class ChannelStore {
       signatureHex,
     });
 
+    rec.acknowledgedStroopsBig = rec.spentStroopsBig;
+    rec.state.acknowledgedTokens = rec.state.tokenCount;
+
     const voucher: SignedVoucher = {
       nonce: rec.nonce,
       channelId: rec.state.channelId,
@@ -569,6 +1220,7 @@ export class ChannelStore {
       signatureHex,
       publicKeyHex: rec.buyerKeypair.publicKeyHex,
       verified,
+      signer: 'server-test',
     };
 
     rec.state.vouchers.push(voucher);
@@ -586,6 +1238,7 @@ export class ChannelStore {
       ...state,
       vouchers: [...state.vouchers],
       latestVoucher: state.latestVoucher ? { ...state.latestVoucher } : null,
+      upstreamUsage: state.upstreamUsage ? { ...state.upstreamUsage } : null,
     };
   }
 }

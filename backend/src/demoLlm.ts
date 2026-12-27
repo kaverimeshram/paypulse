@@ -1,34 +1,55 @@
+import type { UpstreamUsage } from './types.js';
+
 /**
- * Realistic token-by-token streaming LLM generator for PayPulse.
+ * Streaming token generator for PayPulse.
  *
- * Works completely offline / zero API key required out of the box.
- * If OPENAI_API_KEY is set in the environment, optionally streams real tokens
- * from any OpenAI-compatible Chat Completions endpoint (OPENAI_BASE_URL / OPENAI_MODEL).
+ * Supports any OpenAI-compatible Chat Completions API (Groq, Google Gemini, OpenRouter,
+ * OpenAI, Ollama) via OPENAI_API_KEY + OPENAI_BASE_URL + OPENAI_MODEL, and requests
+ * `stream_options: { include_usage: true }` for provider-reported token reconciliation.
+ *
+ * Falls back cleanly to a deterministic local simulator when no API key is configured,
+ * explicitly tagged as `llmSource: 'simulator'`.
  */
 
-export interface TokenChunk {
-  text: string;
-  delayMs: number;
+export type StreamEvent =
+  | { type: 'delta'; text: string; delayMs: number }
+  | { type: 'usage'; usage: UpstreamUsage };
+
+export interface LlmRuntimeInfo {
+  llmSource: 'upstream' | 'simulator';
+  llmModel: string;
+}
+
+export function getLlmRuntimeInfo(): LlmRuntimeInfo {
+  const hasKey = Boolean(process.env.OPENAI_API_KEY?.trim());
+  if (hasKey) {
+    return {
+      llmSource: 'upstream',
+      llmModel: process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
+    };
+  }
+  return {
+    llmSource: 'simulator',
+    llmModel: 'paypulse-local-simulator',
+  };
 }
 
 const CANNED_RESPONSES: Array<{ match: RegExp; text: string }> = [
   {
-    match: /stellar|soroban|mpp|channel|payment|voucher|micropayment|paypulse/i,
-    text: `PayPulse turns Stellar Soroban payment channels into a real-time metering rail for AI inference.
+    match: /voucher|interval|nonce|signature|stellar|soroban|channel|payment|paypulse/i,
+    text: `PayPulse turns Stellar Soroban payment channels into a non-custodial metering rail for streamed AI inference.
 
-Instead of asking a user to pre-buy a $20 API credit pack—or paying an on-chain fee for every single token—a buyer locks a small stablecoin float (USDC, EURC, or USDT0) in a unidirectional Soroban PaymentChannel contract with a single deposit transaction.
+Instead of pre-buying $20 API credit packs—or submitting an on-chain transaction for every chunk—the buyer locks a bounded USDC or XLM float inside a Soroban PaymentChannel contract and keeps their Ed25519 voucher signing key on the client.
 
-Here is how the MPP streaming lifecycle settles cryptographically:
+How each session reconciles off-chain usage with on-chain settlement:
 
-1. Escrow & Key Binding — \`open_channel(buyer, provider, token, amount, expiry_ledger)\` locks the float on Stellar Testnet and binds the buyer's 32-byte Ed25519 voucher signing key.
-2. Off-Chain Metering Loop — As the inference proxy streams tokens every 60–120ms, it tracks cumulative token cost (~$0.00002/token) and emits a signed 75-byte Ed25519 micro-voucher every 5 tokens: \`PAYPULSE_V1 || network_id || channel_id || amount_stroops || nonce\`.
-3. Instant Circuit Breaker — Pressing **Kill Stream** aborts token generation immediately and freezes the highest-nonce voucher with zero further spend.
-4. Batched Final Settlement — \`close_cooperative(channel_id, final_amount, nonce, buyer_sig)\` verifies the latest Ed25519 signature via Soroban host crypto (\`env.crypto().ed25519_verify\`), pays the provider exactly what was earned, and refunds every unused stroop back to the buyer in **one atomic transaction**.
-
-If a provider ever goes offline before settling, \`close_timeout(channel_id)\` guarantees the buyer can reclaim 100% of their escrowed balance after \`expiry_ledger\` passes.`,
+1. Client-Signed Escrow — The buyer signs \`open_channel_with_key(buyer, provider, token, deposit, expiry, buyer_pubkey)\`, locking funds on Stellar Testnet and binding their 32-byte Ed25519 public key.
+2. Backpressure-Gated Metering — As chunks stream every 60–120ms, the buyer signs rolling 75-byte \`PAYPULSE_V1\` vouchers every 5 chunks (\`PAYPULSE_V1 || network_id || channel_id || amount_stroops || nonce\`). If the client stops signing, the proxy halts delivery.
+3. Instant Circuit Breaker — Pressing **Stop stream** aborts generation on the spot and seals the highest-nonce client voucher.
+4. Atomic Settlement — \`close_cooperative\` verifies the highest-nonce Ed25519 signature via Soroban host crypto (\`env.crypto().ed25519_verify\`), pays the provider what was earned, and refunds every remaining stroop to the buyer in **1 transaction**.`,
   },
   {
-    match: /code|rust|contract|typescript|api|implement|build/i,
+    match: /code|rust|contract|typescript|api|implement|build|trace/i,
     text: `Here is the exact settlement pattern used by PayPulse's Soroban contract to guarantee atomic payout and refund safety:
 
 \`\`\`rust
@@ -39,8 +60,8 @@ pub fn close_cooperative(
     nonce: u64,
     buyer_sig: BytesN<64>,
 ) -> Result<(i128, i128), Error> {
-    // 1. Validate channel state, deposit bound, and monotonic nonce.
-    // 2. Verify Ed25519 signature over PAYPULSE_V1 || network_id || id || amount || nonce.
+    // 1. Validate open channel state, deposit cap, and monotonic nonce > channel.nonce.
+    // 2. Verify buyer's Ed25519 signature over PAYPULSE_V1 || network_id || id || amount || nonce.
     // 3. Apply state transition BEFORE external SAC transfers (CEI pattern).
     // 4. Transfer final_amount -> provider, and (deposit - final_amount) -> buyer.
 }
@@ -48,37 +69,28 @@ pub fn close_cooperative(
 
 Why this architecture works cleanly for autonomous AI agents:
 - **Zero-trust replay protection**: Each rolling micro-voucher strictly increments \`nonce\`, and \`network_id\` binds every signature to Stellar Testnet so vouchers cannot be replayed across networks.
-- **Sub-cent granularity**: Stellar Asset Contracts natively use 7 decimal places (1 stroop = 0.0000001 units), allowing exact accounting down to fractional thousandths of a cent.
-- **Deterministic failure recovery**: If streaming aborts mid-sentence at token #85, the buyer only pays for the latest verified voucher and reclaims the rest instantly upon cooperative close.`,
+- **7-decimal stroop accounting**: Stellar Asset Contracts natively use 7 decimal places (1 stroop = 0.0000001 units), allowing exact micro-accounting without rounding hacks.
+- **Permissionless timeout recovery**: If the provider disappears before settling, \`close_timeout(channel_id)\` refunds 100% of the escrowed float back to the buyer after \`expiry_ledger\`.`,
   },
   {
-    match: /agent|autonomous|cli|economy|machine|future|moonshot/i,
-    text: `Machine-to-machine AI commerce breaks down under subscription billing. An autonomous research agent querying five specialist models for 300 tokens each should not sign up for five SaaS dashboards, hold five API keys, and float $100 in unused credits.
+    match: /agent|autonomous|cli|budget|economy|machine|future/i,
+    text: `Autonomous agents hit a wall under human SaaS billing. A research agent calling specialist models for 200 tokens each should not manage credit cards, API subscriptions, or stranded prepaid balances.
 
-With PayPulse over Stellar MPP channels, an AI agent executes the entire economic loop in a single command:
+With PayPulse over Stellar payment channels, an agent runs the full economic loop without trusting the proxy with its keys:
 
-- **Discover** the provider's price per token and supported stablecoins (\`USDC\`, \`EURC\`, \`USDT0\`).
-- **Open** a bounded-risk escrow channel (for example, $0.05 max exposure).
-- **Stream** tokens in real time while rolling Ed25519 micro-vouchers increment monotonically every 5 tokens.
-- **Verify** every single voucher locally against the buyer's public key before releasing the next batch.
-- **Settle** once at the end—turning dozens or hundreds of streaming micro-payments into exactly **1 on-chain transaction** with near-zero Stellar network fees.
-
-Every unused micro-cent flows right back into the agent's wallet the instant the stream stops, ready for its very next inference call.`,
+- **Inspect** the provider's \`HTTP 402\` challenge rate and supported Stellar assets (\`XLM\`, \`USDC\`).
+- **Escrow** a bounded-risk channel float on-chain (for example, $0.05 USDC or 0.50 XLM).
+- **Stream & Sign** rolling client-side Ed25519 commitments every 5 chunks as tokens arrive.
+- **Reconcile** delivered chunks against provider usage metadata and the latest verified voucher.
+- **Settle** once on-chain—turning N streaming commitments into **1 atomic Stellar transaction** with instant unspent refund.`,
   },
 ];
 
-const DEFAULT_FALLBACK_INTRO =
-  `Streaming a pay-per-token response over your active Stellar MPP payment channel. `;
+const DEFAULT_FALLBACK_BODY = `PayPulse is streaming this response in **Simulator Mode** (no upstream LLM API key configured) while enforcing real Ed25519 micro-voucher metering.
 
-const DEFAULT_FALLBACK_BODY = `Your prompt is being processed token by token while the metering proxy signs rolling Ed25519 micro-vouchers every 5 tokens against your escrowed stablecoin float.
-
-Key properties active on this stream right now:
-- **True Streaming Metering**: Each emitted token advances \`tokenCount\`, \`elapsedSeconds\`, and \`cumulativeCost\` at roughly $0.00002 per token in real time.
-- **Rolling Cryptographic Authorization**: Every 5th token generates a fresh 75-byte canonical payload signed with the buyer's Ed25519 key and verified before it enters the audit feed.
-- **Instant Cost Containment**: Hit **Kill Stream** at any moment to freeze metering on the spot—you never pay for a single token past your cutoff.
-- **Atomic 1-Tx Settlement**: Clicking **Settle Channel (1 Tx)** submits only the final highest-nonce voucher to the Soroban \`PaymentChannel\` contract, paying the provider for delivered tokens and returning every remaining stroop to your wallet.
-
-This replaces dozens of individual on-chain micro-transactions with a single auditable Stellar settlement, making sub-cent AI inference viable for both humans and autonomous agents.`;
+- **Client-Signed Authorization**: Every 5 streamed chunks require a fresh 75-byte \`PAYPULSE_V1\` commitment signed locally by the buyer's Ed25519 key.
+- **Stream Cutoff Enforcement**: If voucher signatures stop arriving—or when you click **Stop stream**—delivery halts immediately so un-authorized chunks are never served.
+- **Usage Reconciliation**: The final settlement receipt distinguishes simulator chunks from upstream provider-reported \`usage\` tokens when connected to Groq, Gemini, OpenRouter, or OpenAI.`;
 
 function pickDemoResponse(prompt: string): string {
   const cleaned = prompt.trim();
@@ -89,19 +101,15 @@ function pickDemoResponse(prompt: string): string {
   }
   const snippet =
     cleaned.length > 0
-      ? `Regarding "${cleaned.slice(0, 120)}${cleaned.length > 120 ? '…' : ''}" — `
+      ? `Regarding "${cleaned.slice(0, 100)}${cleaned.length > 100 ? '…' : ''}":\n\n`
       : '';
-  return `${snippet}${DEFAULT_FALLBACK_INTRO}\n\n${DEFAULT_FALLBACK_BODY}`;
+  return `${snippet}${DEFAULT_FALLBACK_BODY}`;
 }
 
-/**
- * Splits text into realistic LLM-like token chunks (words + trailing punctuation/whitespace).
- */
 export function tokenizeText(text: string): string[] {
   const matches = text.match(/(\s+|[A-Za-z0-9]+|[^\sA-Za-z0-9]+)/g);
   if (!matches) return [text];
 
-  // Merge leading whitespace with the following token so SSE output looks natural like GPT/Gemini streams.
   const tokens: string[] = [];
   for (let i = 0; i < matches.length; i += 1) {
     const part = matches[i];
@@ -115,29 +123,22 @@ export function tokenizeText(text: string): string[] {
   return tokens;
 }
 
-/**
- * Generates realistic per-token cadence strictly inside 60–120ms for demo streams.
- */
 function nextTokenDelayMs(token: string): number {
-  const base = 60 + Math.floor(Math.random() * 61); // 60–120ms
-  if (/[.!?]\s*$/.test(token)) {
-    return 115;
-  }
-  if (token.includes('\n')) {
-    return 100;
-  }
+  const base = 60 + Math.floor(Math.random() * 61);
+  if (/[.!?]\s*$/.test(token)) return 115;
+  if (token.includes('\n')) return 100;
   return base;
 }
 
 async function* streamFromOpenAI(
   prompt: string,
   signal: AbortSignal,
-): AsyncGenerator<TokenChunk, void, unknown> {
-  const apiKey = process.env.OPENAI_API_KEY;
+): AsyncGenerator<StreamEvent, void, unknown> {
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return;
 
-  const baseUrl = (process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, '');
-  const model = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
+  const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -149,12 +150,13 @@ async function* streamFromOpenAI(
     body: JSON.stringify({
       model,
       stream: true,
-      max_tokens: 400,
+      stream_options: { include_usage: true },
+      max_tokens: 450,
       messages: [
         {
           role: 'system',
           content:
-            'You are an AI model running behind the PayPulse pay-per-token Stellar MPP metering proxy. Give concise, crisp, technically accurate answers.',
+            'You are an AI model running behind the PayPulse pay-per-token Stellar metering gateway. Give concise, crisp, technically accurate answers.',
         },
         { role: 'user', content: prompt },
       ],
@@ -162,7 +164,8 @@ async function* streamFromOpenAI(
   });
 
   if (!res.ok || !res.body) {
-    throw new Error(`Real LLM endpoint returned HTTP ${res.status}`);
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Upstream LLM endpoint returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`);
   }
 
   const reader = res.body.getReader();
@@ -184,10 +187,25 @@ async function* streamFromOpenAI(
       try {
         const parsed = JSON.parse(payload) as {
           choices?: Array<{ delta?: { content?: string } }>;
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            total_tokens?: number;
+          } | null;
         };
         const delta = parsed.choices?.[0]?.delta?.content;
         if (delta) {
-          yield { text: delta, delayMs: 0 };
+          yield { type: 'delta', text: delta, delayMs: 0 };
+        }
+        if (parsed.usage && typeof parsed.usage.total_tokens === 'number') {
+          yield {
+            type: 'usage',
+            usage: {
+              promptTokens: Number(parsed.usage.prompt_tokens ?? 0),
+              completionTokens: Number(parsed.usage.completion_tokens ?? 0),
+              totalTokens: Number(parsed.usage.total_tokens ?? 0),
+            },
+          };
         }
       } catch {
         // Ignore malformed SSE keepalive fragments.
@@ -199,27 +217,20 @@ async function* streamFromOpenAI(
 export async function* streamCompletionTokens(
   prompt: string,
   signal: AbortSignal,
-): AsyncGenerator<TokenChunk, void, unknown> {
-  const useRealLlm = Boolean(process.env.OPENAI_API_KEY);
-
-  if (useRealLlm) {
-    try {
-      yield* streamFromOpenAI(prompt, signal);
-      return;
-    } catch (err) {
-      if (signal.aborted) return;
-      // Gracefully fall back to demo mode if the upstream LLM key is invalid or unreachable.
-      console.warn('[PayPulse LLM] Real LLM hook failed, falling back to demo stream:', err);
-    }
+): AsyncGenerator<StreamEvent, void, unknown> {
+  if (process.env.OPENAI_API_KEY?.trim()) {
+    yield* streamFromOpenAI(prompt, signal);
+    return;
   }
 
-  const responseText = pickDemoResponse(prompt);
-  const tokens = tokenizeText(responseText);
-
+  const fullText = pickDemoResponse(prompt);
+  const tokens = tokenizeText(fullText);
   for (const token of tokens) {
-    if (signal.aborted) {
-      return;
-    }
-    yield { text: token, delayMs: nextTokenDelayMs(token) };
+    if (signal.aborted) return;
+    yield {
+      type: 'delta',
+      text: token,
+      delayMs: nextTokenDelayMs(token),
+    };
   }
 }

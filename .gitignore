@@ -3,5 +3,6 @@ dist/
 target/
 .env
 .env.local
+backend/data/
 *.log
 .DS_Store

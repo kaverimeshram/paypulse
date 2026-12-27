@@ -77,7 +77,7 @@
                   "u32": 500
                 },
                 {
-                  "bytes": "05841342cce93f500cca07f4bb730e62addeaa9914ec25005ddad3c4bf389487"
+                  "bytes": "a74828dcad4ffaeeaa7bfa6d7682e296548bc19d090883e106c823858d0a39c3"
                 }
               ]
             }
@@ -239,7 +239,7 @@
                         "symbol": "buyer_pubkey"
                       },
                       "val": {
-                        "bytes": "05841342cce93f500cca07f4bb730e62addeaa9914ec25005ddad3c4bf389487"
+                        "bytes": "a74828dcad4ffaeeaa7bfa6d7682e296548bc19d090883e106c823858d0a39c3"
                       }
                     },
                     {

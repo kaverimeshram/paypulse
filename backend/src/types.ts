@@ -1,4 +1,4 @@
-export type AssetSymbol = 'USDC' | 'EURC' | 'USDT0';
+export type AssetSymbol = 'USDC' | 'XLM';
 
 export type ChannelStatus = 'open' | 'streaming' | 'frozen' | 'settled' | 'timeout';
 
@@ -29,7 +29,19 @@ export interface SignedVoucher {
   signatureHex: string;
   publicKeyHex: string;
   verified: boolean;
+  signer: 'client' | 'server-test';
 }
+
+export interface UpstreamUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export type BillingBasis =
+  | 'upstream-completion-tokens'
+  | 'rolling-voucher-floor'
+  | 'streamed-chunks';
 
 export interface ChannelState {
   channelId: string;
@@ -42,6 +54,7 @@ export interface ChannelState {
   contractId: string;
   network: 'stellar-testnet';
   mode: 'testnet-sandbox' | 'testnet-live';
+  nonCustodial: boolean;
   depositAmount: number;
   depositStroops: string;
   spentAmount: number;
@@ -49,18 +62,23 @@ export interface ChannelState {
   remainingAmount: number;
   remainingStroops: string;
   tokenCount: number;
+  acknowledgedTokens: number;
   elapsedSeconds: number;
   pricePerToken: number;
   expiryLedger: number;
   status: ChannelStatus;
   vouchers: SignedVoucher[];
   latestVoucher: SignedVoucher | null;
+  llmSource: 'upstream' | 'simulator';
+  llmModel: string;
+  upstreamUsage: UpstreamUsage | null;
   frozenAt: string | null;
   settledAt: string | null;
-  openTxHash?: string | null;
-  openExplorerUrl?: string | null;
+  openTxHash: string | null;
+  openExplorerUrl: string | null;
   txHash: string | null;
   explorerUrl: string | null;
+  receiptDigest: string | null;
   createdAt: string;
 }
 
@@ -73,23 +91,33 @@ export interface SettlementReceipt {
   providerAddress: string;
   contractId: string;
   mode: 'testnet-sandbox' | 'testnet-live';
+  nonCustodial: boolean;
   depositAmount: number;
   earnedAmount: number;
   earnedStroops: string;
   refundedAmount: number;
   refundedStroops: string;
   tokensDelivered: number;
+  acknowledgedTokens: number;
+  llmSource: 'upstream' | 'simulator';
+  llmModel: string;
+  upstreamUsage: UpstreamUsage | null;
+  billingBasis: BillingBasis;
   elapsedSeconds: number;
   voucherCount: number;
   finalNonce: number;
+  finalMessageHex: string;
   finalSignatureHex: string;
   signatureVerified: boolean;
   settlementRatioLabel: string;
-  estimatedSingleTxFeeUsd: number;
-  estimatedNaiveFeesUsd: number;
+  estimatedSingleTxFeeUnits: number;
+  estimatedNaiveFeesUnits: number;
   feeSavingsPercent: number;
-  txHash: string;
-  explorerUrl: string;
+  openTxHash: string | null;
+  openExplorerUrl: string | null;
+  txHash: string | null;
+  explorerUrl: string | null;
+  receiptDigest: string;
   ledgerSequence: number;
   settledAt: string;
 }

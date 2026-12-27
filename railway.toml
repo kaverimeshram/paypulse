@@ -1,0 +1,12 @@
+[build]
+builder = "NIXPACKS"
+buildCommand = "npm --prefix backend ci && npm --prefix frontend ci && npm run build"
+
+[deploy]
+# For durable channel persistence across Railway restarts/deploys, attach a Railway Volume
+# at /data in the Railway dashboard and set PAYPULSE_DATA_DIR=/data.
+startCommand = "npm --prefix backend start"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3

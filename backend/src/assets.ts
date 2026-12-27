@@ -3,16 +3,30 @@ import type { AssetConfig, AssetSymbol } from './types.js';
 export const STELLAR_DECIMALS = 7;
 export const STROOPS_PER_UNIT = 10_000_000; // 10^7
 
-export const DEFAULT_PRICE_PER_TOKEN_USD = Number(process.env.PRICE_PER_TOKEN_USD ?? '0.00002');
+export const DEFAULT_PRICE_PER_TOKEN_USDC = Number(process.env.PRICE_PER_TOKEN_USD ?? '0.00002');
+export const DEFAULT_PRICE_PER_TOKEN_XLM = Number(process.env.PRICE_PER_TOKEN_XLM ?? '0.0001');
 export const VOUCHER_INTERVAL_TOKENS = Math.max(1, Number(process.env.VOUCHER_INTERVAL_TOKENS ?? '5'));
 
 export const ASSETS: Record<AssetSymbol, AssetConfig> = {
+  XLM: {
+    symbol: 'XLM',
+    name: 'Stellar Lumens (Testnet Native SAC)',
+    currencySign: '',
+    pricePerToken: DEFAULT_PRICE_PER_TOKEN_XLM,
+    pricePerTokenStroops: BigInt(Math.round(DEFAULT_PRICE_PER_TOKEN_XLM * STROOPS_PER_UNIT)),
+    decimals: STELLAR_DECIMALS,
+    sacAddress:
+      process.env.XLM_SAC_ADDRESS ??
+      'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+    accentHex: '#75D6C2',
+    description: 'Native XLM on Stellar Testnet via SEP-41 Soroban Asset Contract (Friendbot fundable)',
+  },
   USDC: {
     symbol: 'USDC',
-    name: 'USD Coin',
+    name: 'USD Coin (Testnet SAC)',
     currencySign: '$',
-    pricePerToken: DEFAULT_PRICE_PER_TOKEN_USD,
-    pricePerTokenStroops: BigInt(Math.round(DEFAULT_PRICE_PER_TOKEN_USD * STROOPS_PER_UNIT)),
+    pricePerToken: DEFAULT_PRICE_PER_TOKEN_USDC,
+    pricePerTokenStroops: BigInt(Math.round(DEFAULT_PRICE_PER_TOKEN_USDC * STROOPS_PER_UNIT)),
     decimals: STELLAR_DECIMALS,
     sacAddress:
       process.env.USDC_SAC_ADDRESS ??
@@ -20,35 +34,9 @@ export const ASSETS: Record<AssetSymbol, AssetConfig> = {
     accentHex: '#2775CA',
     description: 'Circle USD Coin on Stellar Testnet (Soroban Asset Contract)',
   },
-  EURC: {
-    symbol: 'EURC',
-    name: 'Euro Coin',
-    currencySign: '€',
-    pricePerToken: Number((DEFAULT_PRICE_PER_TOKEN_USD * 0.92).toFixed(7)),
-    pricePerTokenStroops: BigInt(Math.round(DEFAULT_PRICE_PER_TOKEN_USD * 0.92 * STROOPS_PER_UNIT)),
-    decimals: STELLAR_DECIMALS,
-    sacAddress:
-      process.env.EURC_SAC_ADDRESS ??
-      'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
-    accentHex: '#6366F1',
-    description: 'Circle Euro Coin on Stellar Testnet (Soroban Asset Contract)',
-  },
-  USDT0: {
-    symbol: 'USDT0',
-    name: 'Tether USD₮0',
-    currencySign: '$',
-    pricePerToken: DEFAULT_PRICE_PER_TOKEN_USD,
-    pricePerTokenStroops: BigInt(Math.round(DEFAULT_PRICE_PER_TOKEN_USD * STROOPS_PER_UNIT)),
-    decimals: STELLAR_DECIMALS,
-    sacAddress:
-      process.env.USDT0_SAC_ADDRESS ??
-      'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
-    accentHex: '#26A17B',
-    description: 'Omnichain USD₮0 stablecoin on Stellar Testnet (SAC)',
-  },
 };
 
-export const ASSET_SYMBOLS: AssetSymbol[] = ['USDC', 'EURC', 'USDT0'];
+export const ASSET_SYMBOLS: AssetSymbol[] = ['XLM', 'USDC'];
 
 export function getAssetConfig(symbol: string): AssetConfig {
   const upper = symbol.toUpperCase() as AssetSymbol;
