@@ -602,3 +602,45 @@ describe('seller upstream selection', () => {
     }
   });
 });
+
+describe('closing mid-stream', () => {
+  it('signs only for chunks that arrived when the server counted chunks still in flight', () => {
+    const contractId = 'CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX';
+    const guard = new SpendGuard({
+      networkPassphrase: Networks.TESTNET,
+      contractId,
+      onChainChannelId: 7n,
+      depositStroops: 5_000_000n,
+      pricePerChunkStroops: 1000n,
+    });
+    for (let i = 0; i < 5; i += 1) guard.noteChunk();
+    guard.approve({ nextNonce: 1, amountStroops: '5000' });
+    for (let i = 0; i < 5; i += 1) guard.noteChunk();
+
+    // The live bug: Settle pressed mid-stream; the server had sent 15 chunks, the browser saw 10.
+    assert.throws(() => guard.approve({ nextNonce: 2, amountStroops: '15000' }), /only 10 chunks/);
+    const capped = guard.approveFinal({ nextNonce: 2, amountStroops: '15000', messageHex: 'ab', tokenCount: 15 });
+    assert.ok(capped);
+    assert.equal(capped.amount, 10_000n);
+    assert.equal(capped.tokenCount, 10);
+    assert.equal(
+      Buffer.from(capped.message).toString('hex'),
+      Buffer.from(
+        buildCommitmentMessage({
+          networkPassphrase: Networks.TESTNET,
+          contractId,
+          onChainChannelId: 7n,
+          cumulativeAmount: 10_000n,
+          nonce: 2n,
+        }),
+      ).toString('hex'),
+    );
+    // Nothing new since the last signature: nothing to sign.
+    assert.equal(guard.approveFinal({ nextNonce: 3, amountStroops: '15000', tokenCount: 15 }), null);
+    // Trailing chunks that did arrive are paid, and a server ask at or below them is taken as is.
+    guard.noteChunk();
+    guard.noteChunk();
+    const trailing = guard.approveFinal({ nextNonce: 3, amountStroops: '12000', tokenCount: 12 });
+    assert.equal(trailing?.amount, 12_000n);
+  });
+});

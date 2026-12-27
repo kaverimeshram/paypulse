@@ -163,7 +163,7 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
 
 **Docker / Railway:** `docker build -t paypulse . && docker run -p 8787:8787 --env-file backend/.env paypulse`. The live demo runs this Dockerfile on Railway, with a volume at `/data` (`PAYPULSE_DATA_DIR=/data`). Free fallback: `render.yaml` deploys the same Dockerfile on Render's free tier (it sleeps when idle, so the first request is slow, and it has no persistent disk).
 
-**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (18 tests) · `npm run build`
+**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (19 tests) · `npm run build`
 
 ## Security model
 
@@ -216,7 +216,7 @@ The PayPulse contract follows the same safety design as the reference one-way-ch
 | **Working product (30)** | Live contract + 6 linked open/settle pairs above (XLM and USDC, real LLM); `npm start` sandbox works with zero keys. |
 | **Innovation (25)** | MPP channel mode metered inside one SSE response (SDF's "pay per token" idea); a one-command **seller** gateway, so a laptop model can sell tokens to agents; client pins the reference channel code (MPP issue #73); client-side spend guard; reconciliation that can only lower a bill. |
 | **Market fit (25)** | Two-sided: `paypulse-sell` puts any OpenAI-compatible model server (verified with Ollama on a laptop and with Groq) behind per-token billing in one command, and the buyer side has drop-ins that agents already speak: an **MCP server** and an **OpenAI-compatible local proxy** (verified with the official `openai` SDK), each with a spend cap the model can't change. Also the agent CLI, a Freighter wallet in the console, XLM and USDC. |
-| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 18 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
+| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 19 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
 
 ## Hackathon transparency
 

@@ -359,19 +359,18 @@ export async function payForCompletion(
     await postJson(`${base}/api/channel/stop`, { channelId: channel.channelId }, auth).catch(() => undefined);
   }
 
-  // Sign any trailing chunks (the last 1-4) before settling.
+  // Sign for trailing chunks before settling: only what actually arrived, even if the server
+  // counted chunks that were still in flight when the stream was cut.
   let finalClientVoucher: { nonce: number; amountStroops: string; signatureHex: string; tokenCount: number } | undefined;
   const challengeRes = await fetch(`${base}/api/channel/${channel.channelId}/challenge`);
   if (challengeRes.ok) {
-    const challenge = (await challengeRes.json()) as Challenge;
-    const last = vouchers[vouchers.length - 1];
-    if (!last || BigInt(challenge.amountStroops) > BigInt(last.amountStroops) || challenge.tokenCount > last.tokenCount) {
-      const approved = guard.approve(challenge);
+    const approved = guard.approveFinal((await challengeRes.json()) as Challenge);
+    if (approved) {
       finalClientVoucher = {
         nonce: approved.nonce,
         amountStroops: approved.amount.toString(),
         signatureHex: signBytes(voucherKp.privateKey, approved.message),
-        tokenCount: challenge.tokenCount,
+        tokenCount: approved.tokenCount,
       };
     }
   }

@@ -207,6 +207,27 @@ export class SpendGuard {
     this.lastNonce = nonce;
     return { message, amount, nonce };
   }
+
+  /**
+   * The closing commitment. When the buyer stops or settles mid-stream, the server may already have
+   * counted chunks that were still in flight and never arrived. Sign for what was actually received
+   * (capped at the server's ask), never more. Returns null when nothing new arrived since the last
+   * signature, so there is nothing to sign.
+   */
+  approveFinal(
+    challenge: CommitmentChallenge & { tokenCount: number },
+  ): { message: Uint8Array; amount: bigint; nonce: number; tokenCount: number } | null {
+    const asked = BigInt(challenge.amountStroops);
+    const owed = asked > this.maxOwedStroops ? this.maxOwedStroops : asked;
+    if (this.lastNonce > 0 && owed <= this.lastSignedStroops) return null;
+    // A capped amount has different bytes than the server built, so they are rebuilt locally only.
+    const approved = this.approve({
+      ...challenge,
+      amountStroops: owed.toString(),
+      messageHex: owed === asked ? challenge.messageHex : undefined,
+    });
+    return { ...approved, tokenCount: Math.min(challenge.tokenCount, this.received) };
+  }
 }
 
 // stellar-sdk 17 decodes XDR into plain objects with properties, older

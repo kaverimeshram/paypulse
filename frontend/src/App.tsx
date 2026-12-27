@@ -496,20 +496,16 @@ export function App() {
         | undefined;
 
       if (channel.nonCustodial) {
-        const challenge = await fetchVoucherChallenge(channel.channelId);
-        const lastSignedAmount = BigInt(vouchers[vouchers.length - 1]?.amountStroops ?? '0');
-        const needsFinalSign =
-          vouchers.length === 0 ||
-          BigInt(challenge.amountStroops) > lastSignedAmount ||
-          challenge.tokenCount > (channel.acknowledgedTokens ?? 0);
-        if (needsFinalSign) {
-          if (!guardRef.current) throw new Error('Spend guard missing; open a new channel.');
-          const approved = guardRef.current.approve(challenge);
+        if (!guardRef.current) throw new Error('Spend guard missing; open a new channel.');
+        // Sign for the chunks this browser actually received; chunks still in flight when the
+        // stream was cut are not paid for.
+        const approved = guardRef.current.approveFinal(await fetchVoucherChallenge(channel.channelId));
+        if (approved) {
           finalClientVoucher = {
             nonce: approved.nonce,
             amountStroops: approved.amount.toString(),
             signatureHex: signVoucherMessageHex(bytesToHex(approved.message), wallet.voucherKeypair),
-            tokenCount: challenge.tokenCount,
+            tokenCount: approved.tokenCount,
           };
         }
       }
