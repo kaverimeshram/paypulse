@@ -116,6 +116,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
     realLlmEnabled: llm.llmSource === 'upstream',
     llmSource: llm.llmSource,
     llmModel: llm.llmModel,
+    sellerName: process.env.PAYPULSE_SELLER_NAME?.trim() || null,
     nonCustodialSupported: true,
     protocols: ['paypulse', 'mpp'],
     mpp: {

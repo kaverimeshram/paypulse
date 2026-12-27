@@ -1,7 +1,10 @@
 # PayPulse
 
-**Pay-per-token AI on Stellar: MPP payment channels, metered inside a single LLM stream.**
+**Pay-per-token AI on Stellar, on both sides of the sale: MPP payment channels, metered inside a single LLM stream.**
 An agent locks a capped deposit, the stream pauses the moment it stops signing, and one transaction pays for exactly the chunks delivered and refunds the rest.
+
+- **Sellers:** one command puts **any OpenAI-compatible model server** (Ollama on a laptop, vLLM, Groq, OpenRouter) behind per-token billing on Stellar. No accounts, no Stripe, no invoices.
+- **Buyers:** agents pay with **no code changes**: an MCP tool, or an OpenAI-compatible local endpoint.
 
 Two channel backends, one streaming protocol:
 - **MPP channel mode**: Stellar's reference [`one-way-channel`](https://github.com/stellar-experimental/one-way-channel) (the contract behind `@stellar/mpp` channel mode), opened through its factory, with standard MPP commitments and `stellar`/`channel` credentials, carried inside the SSE stream.
@@ -15,7 +18,7 @@ Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM
 
 ## Who it's for
 
-- **Inference providers** selling open models to agents, who want to be paid per token without accounts, API keys or invoicing.
+- **Inference providers**, down to one person with a GPU running Ollama, who want to sell to agents per token without accounts, API keys, card processing or invoicing.
 - **Agent builders** whose agents call LLMs and must never overspend: today that means prepaid credits that expire, hard limits that fail, and bills you can't check.
 
 ## What happens in one stream
@@ -26,9 +29,39 @@ Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM
 4. **Settle.** The provider redeems the latest commitment in **one** `close_cooperative` transaction: it pays the provider what is owed and refunds the rest to the buyer.
 5. **Reconcile.** If the model reports `usage.completion_tokens`, the bill is `min(chunks delivered, completion tokens)`. Reconciliation can only lower a bill. In a live run the model reported 115 tokens (mostly hidden reasoning) and the buyer paid for the 18 chunks it received.
 
+## Sell tokens from any model server (one command)
+
+`cli/paypulse-sell.ts` checks the upstream with one tiny completion, creates a seller account on the first run (Friendbot XLM plus a USDC trustline; the secret stays in `~/.paypulse/seller.json`, mode 0600), and starts a PayPulse gateway in front of the model at the seller's own price. Buyers pay through the deployed PayPulse contract or Stellar's reference MPP one-way-channel. Nothing new is deployed per seller.
+
+```bash
+# A model on this laptop (Ollama). No API key; thinking switched off so buyers get answers, not hidden reasoning.
+npm run sell -- --model qwen3.5:4b --reasoning none --price-xlm 0.0002
+
+# A hosted provider. The key is read from an env var you name, never from the command line.
+GROQ_KEY=... npm run sell -- --upstream https://api.groq.com/openai/v1 --model openai/gpt-oss-20b --api-key-env GROQ_KEY
+```
+
+The gateway sends no API key upstream unless one is set. It runs keyless only when the upstream is on the same machine (`localhost`, `127.*`) or the seller sets `OPENAI_ALLOW_NO_KEY=true`. A test checks this.
+
+Live Testnet runs: `qwen3.5:4b` running in Ollama on a laptop, new seller account [`GDCUDT…76F2`](https://stellar.expert/explorer/testnet/account/GDCUDTWUL562BX42NMUUJSQ5TENWWFMSZCKFCHSQ332PZ4JJJE2B76F2), price 0.0002 XLM per chunk:
+
+| Buyer | Chunks | Seller got / buyer refunded | Transactions |
+| --- | --- | --- | --- |
+| CLI, PayPulse contract | 40 | 0.008 / 0.292 XLM | [open](https://stellar.expert/explorer/testnet/tx/a78352a4b20f3dc8cca58288f582b82529f1504e9bb5f59d5662445a8a189e35) · [settle](https://stellar.expert/explorer/testnet/tx/530ebe164cb2ce23e87e09a4928584798ef7f30099d7447da7de808750814e1b) |
+| CLI, MPP channel mode | 40 | 0.008 / 0.292 XLM | [open](https://stellar.expert/explorer/testnet/tx/3962fc8c64827505bcd4405804c38720eb713b6f11071fda3eeeec05369923e6) · [close](https://stellar.expert/explorer/testnet/tx/09093fd0e28f6ad11c03767a491e42826eaa2cbfd0c4f7a1c40c127ca7e1a31b) |
+| Official `openai` SDK through the buyer proxy | 1 ("Pacific") | 0.0002 XLM | [settle](https://stellar.expert/explorer/testnet/tx/5bf3162967555b478d06fd66acfd685b4abb40ed15dfa56603a9156f701788c8) |
+
+Horizon shows each settlement crediting the seller's account and refunding the buyer in the same transaction. The last row covers the whole path: an unmodified OpenAI SDK agent, the buyer proxy, a laptop model, and Stellar.
+
+Not done: no seller directory or discovery (buyers need the seller's URL), and selling beyond one machine needs a tunnel or a host.
+
 ## Use it from any agent (no code changes)
 
-Agents shouldn't need a payments SDK. Two drop-ins wrap the same non-custodial client (`cli/agentClient.ts`): keys stay local, every open transaction is checked before signing, and every commitment is capped at chunks received. The spend cap lives **outside the model**, so a prompt can't raise it.
+Agents shouldn't need a payments SDK. Two drop-ins wrap the same non-custodial client (`cli/agentClient.ts`): keys stay local, every open transaction is checked before signing, and every commitment is capped at chunks received.
+
+Spend limits, and where each one is enforced:
+- **Per call: on-chain.** Each call locks at most `PAYPULSE_MAX_SPEND_PER_CALL` in a channel, and the contract can never pay out more than the deposit (`full_spend_leaves_no_refund_and_over_deposit_is_rejected`).
+- **Per session: in the MCP or proxy process.** `PAYPULSE_SESSION_BUDGET` is read from env, not from tool arguments, so a prompt can't raise it. It is not on-chain.
 
 **MCP server** for Claude Code, Claude Desktop, Cursor or any MCP client. It has two tools: `paypulse_ask` (prompt → answer + on-chain receipt) and `paypulse_budget`.
 
@@ -55,6 +88,16 @@ Live Testnet runs, real LLM:
 - **MCP `paypulse_ask`:** "Tokyo." for 0.0002 XLM ([open](https://stellar.expert/explorer/testnet/tx/b50c601f40106552cffe661b3277a36f5bcb1dfbbe92d52eeaa2d335b7b772fb) · [settle](https://stellar.expert/explorer/testnet/tx/166e55388715ddf4cafb29e0d0ad298af013bb4762a8eb3ef541945377afe361)).
 - **Proxy, streaming, MPP channel mode:** 29 chunks for 0.0029 XLM ([open](https://stellar.expert/explorer/testnet/tx/c79bd6acad096a657b2466d147990da10f916d7baf0a6802c881bf5b506ecc01) · [close](https://stellar.expert/explorer/testnet/tx/1e762a5214e1907ab569973b4be937c683584cbf074e6d74b0bae55b80a69890)).
 - **Official `openai` npm SDK (v4) against the proxy:** "Red, blue." for 0.0004 XLM ([settle](https://stellar.expert/explorer/testnet/tx/e81ea0e0f4cdac417872d08386c0f808646a79d7cb12175ed9bbc42a26bf5747)).
+
+## How PayPulse compares
+
+Many Full Orbit teams build agent payments on Stellar. Here is where PayPulse fits, by category:
+
+| Approach | What it does well | Where PayPulse differs |
+| --- | --- | --- |
+| x402 / per-request MPP paywalls | One payment per HTTP call; standard and simple | Pays **inside** one streamed answer, with cutoff within 5 chunks |
+| Smart-account spending policies (OpenZeppelin context rules) | Wallet-level limits enforced on-chain, even with a stolen agent key | PayPulse doesn't do wallet policies. They're complementary, and opening a PayPulse or MPP channel from such an account is untested. |
+| Buyer-side keys and SDKs | Easy for agent developers | PayPulse also ships the **seller side**: any OpenAI-compatible model server, including a laptop running Ollama, gets per-token billing in one command |
 
 ## MPP channel mode, inside a stream
 
@@ -120,7 +163,7 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
 
 **Docker / Railway:** `docker build -t paypulse . && docker run -p 8787:8787 --env-file backend/.env paypulse`. The live demo runs this Dockerfile on Railway, with a volume at `/data` (`PAYPULSE_DATA_DIR=/data`). Free fallback: `render.yaml` deploys the same Dockerfile on Render's free tier (it sleeps when idle, so the first request is slow, and it has no persistent disk).
 
-**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (17 tests) · `npm run build`
+**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (18 tests) · `npm run build`
 
 ## Security model
 
@@ -171,9 +214,9 @@ The PayPulse contract follows the same safety design as the reference one-way-ch
 | Criterion | Where to look |
 | --- | --- |
 | **Working product (30)** | Live contract + 6 linked open/settle pairs above (XLM and USDC, real LLM); `npm start` sandbox works with zero keys. |
-| **Innovation (25)** | MPP channel mode metered inside one SSE response (SDF's "pay per token" idea); client pins the reference channel code (MPP issue #73); client-side spend guard; reconciliation that can only lower a bill. |
-| **Market fit (25)** | Drop-ins that agents already speak: an **MCP server** and an **OpenAI-compatible local proxy** (verified with the official `openai` SDK), each with a spend cap the model can't change. Also the agent CLI, a Freighter wallet in the console, XLM and USDC. |
-| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 17 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
+| **Innovation (25)** | MPP channel mode metered inside one SSE response (SDF's "pay per token" idea); a one-command **seller** gateway, so a laptop model can sell tokens to agents; client pins the reference channel code (MPP issue #73); client-side spend guard; reconciliation that can only lower a bill. |
+| **Market fit (25)** | Two-sided: `paypulse-sell` puts any OpenAI-compatible model server (verified with Ollama on a laptop and with Groq) behind per-token billing in one command, and the buyer side has drop-ins that agents already speak: an **MCP server** and an **OpenAI-compatible local proxy** (verified with the official `openai` SDK), each with a spend cap the model can't change. Also the agent CLI, a Freighter wallet in the console, XLM and USDC. |
+| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 18 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
 
 ## Hackathon transparency
 
@@ -193,6 +236,7 @@ Built during the window:
 - Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Dockerfile + Railway deploy with a persistent volume.
 - MPP channel mode on Stellar's reference one-way-channel via factory, with client-side code pinning.
 - MCP server and OpenAI-compatible local proxy for agents, plus Freighter signing in the console.
+- `paypulse-sell`: one-command seller gateway for any OpenAI-compatible model server, including keyless local models.
 - Live XLM, USDC and MPP runs with a real LLM (tables above).
 
 ## API

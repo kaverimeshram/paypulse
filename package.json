@@ -14,8 +14,9 @@
     "build": "npm run build:backend && npm run build:frontend",
     "test:backend": "npm --prefix backend test",
     "test:contract": "cargo test --manifest-path contracts/paypulse-channel/Cargo.toml",
-    "cli": "npm --prefix backend exec tsx ../cli/paypulse-cli.ts",
-    "mcp": "npm --prefix backend exec tsx ../cli/paypulse-mcp.ts",
-    "proxy": "npm --prefix backend exec tsx ../cli/paypulse-proxy.ts"
+    "cli": "backend/node_modules/.bin/tsx cli/paypulse-cli.ts",
+    "mcp": "backend/node_modules/.bin/tsx cli/paypulse-mcp.ts",
+    "proxy": "backend/node_modules/.bin/tsx cli/paypulse-proxy.ts",
+    "sell": "backend/node_modules/.bin/tsx cli/paypulse-sell.ts"
   }
 }

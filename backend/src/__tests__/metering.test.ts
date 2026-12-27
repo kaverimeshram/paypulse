@@ -571,3 +571,34 @@ describe('agent drop-in (MCP server and OpenAI-compatible proxy)', () => {
     assert.ok(!long.includes('x'));
   });
 });
+
+describe('seller upstream selection', () => {
+  it('uses a keyless upstream only on this machine, so the zero-key sandbox stays a labelled simulator', async () => {
+    const { isUpstreamConfigured } = await import('../demoLlm.js');
+    const keys = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ALLOW_NO_KEY'] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const set = (vals: Partial<Record<(typeof keys)[number], string>>) => {
+      for (const k of keys) delete process.env[k];
+      Object.assign(process.env, vals);
+    };
+    try {
+      set({});
+      assert.equal(isUpstreamConfigured(), false);
+      set({ OPENAI_BASE_URL: 'https://api.groq.com/openai/v1' }); // .env.example default, no key
+      assert.equal(isUpstreamConfigured(), false);
+      set({ OPENAI_BASE_URL: 'http://localhost:11434/v1' }); // Ollama
+      assert.equal(isUpstreamConfigured(), true);
+      set({ OPENAI_BASE_URL: 'http://127.0.0.1:8000/v1' }); // vLLM / llama.cpp
+      assert.equal(isUpstreamConfigured(), true);
+      set({ OPENAI_BASE_URL: 'https://gpu.example.com/v1', OPENAI_ALLOW_NO_KEY: 'true' });
+      assert.equal(isUpstreamConfigured(), true);
+      set({ OPENAI_API_KEY: 'k', OPENAI_BASE_URL: 'https://api.groq.com/openai/v1' });
+      assert.equal(isUpstreamConfigured(), true);
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+});

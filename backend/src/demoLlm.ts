@@ -20,9 +20,41 @@ export interface LlmRuntimeInfo {
   llmModel: string;
 }
 
+/**
+ * A real model is used when a key is set, or with no key when the base URL is on this machine
+ * (Ollama, vLLM, llama.cpp) or `OPENAI_ALLOW_NO_KEY=true`. A hosted URL with no key falls back to
+ * the labelled simulator, so the zero-config sandbox keeps working.
+ */
+export function isUpstreamConfigured(): boolean {
+  if (process.env.OPENAI_API_KEY?.trim()) return true;
+  const base = process.env.OPENAI_BASE_URL?.trim();
+  if (!base) return false;
+  if (process.env.OPENAI_ALLOW_NO_KEY?.trim().toLowerCase() === 'true') return true;
+  try {
+    const host = new URL(base).hostname.replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\./.test(host) || host === 'host.docker.internal';
+  } catch {
+    return false;
+  }
+}
+
+const PAYPULSE_SYSTEM_PROMPT =
+  'You are an AI model served through PayPulse, a pay-per-token gateway on Stellar. Facts about PayPulse, ' +
+  'if asked: the buyer locks a capped deposit in a Soroban payment channel; every few streamed chunks the ' +
+  "buyer's client signs a cumulative Ed25519 commitment after checking it against the chunks it received; " +
+  'if signing stops, the stream stops; at the end the provider redeems the latest commitment in one ' +
+  'transaction that pays for chunks delivered and refunds the rest. Do not invent other PayPulse details; ' +
+  'if you do not know, say so. Give concise, accurate answers.';
+
+/** `PAYPULSE_SYSTEM_PROMPT` overrides the default; set it to `none` to send no system message. */
+function systemPrompt(): string | null {
+  const custom = process.env.PAYPULSE_SYSTEM_PROMPT?.trim();
+  if (!custom) return PAYPULSE_SYSTEM_PROMPT;
+  return custom.toLowerCase() === 'none' ? null : custom;
+}
+
 export function getLlmRuntimeInfo(): LlmRuntimeInfo {
-  const hasKey = Boolean(process.env.OPENAI_API_KEY?.trim());
-  if (hasKey) {
+  if (isUpstreamConfigured()) {
     return {
       llmSource: 'upstream',
       llmModel: process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
@@ -78,7 +110,7 @@ async function* streamFromOpenAI(
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent, void, unknown> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) return;
+  if (!isUpstreamConfigured()) return;
 
   const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/$/, '');
   const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
@@ -90,7 +122,7 @@ async function* streamFromOpenAI(
     signal,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     },
     body: JSON.stringify({
       model,
@@ -101,16 +133,7 @@ async function* streamFromOpenAI(
       // reasoning; keep it low so the buyer actually receives an answer.
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       messages: [
-        {
-          role: 'system',
-          content:
-            'You are an AI model served through PayPulse, a pay-per-token gateway on Stellar. Facts about PayPulse, ' +
-            'if asked: the buyer locks a capped deposit in a Soroban payment channel; every few streamed chunks the ' +
-            "buyer's client signs a cumulative Ed25519 commitment after checking it against the chunks it received; " +
-            'if signing stops, the stream stops; at the end the provider redeems the latest commitment in one ' +
-            'transaction that pays for chunks delivered and refunds the rest. Do not invent other PayPulse details; ' +
-            'if you do not know, say so. Give concise, accurate answers.',
-        },
+        ...(systemPrompt() ? [{ role: 'system', content: systemPrompt() }] : []),
         { role: 'user', content: prompt },
       ],
     }),
@@ -179,7 +202,7 @@ export async function* streamCompletionTokens(
   prompt: string,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent, void, unknown> {
-  if (process.env.OPENAI_API_KEY?.trim()) {
+  if (isUpstreamConfigured()) {
     yield* streamFromOpenAI(prompt, signal);
     return;
   }

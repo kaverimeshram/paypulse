@@ -26,7 +26,9 @@ npx --prefix backend tsx cli/paypulse-mcp.ts     # MCP stdio server: tools paypu
 npx --prefix backend tsx cli/paypulse-proxy.ts   # OpenAI-compatible endpoint on http://127.0.0.1:8788/v1
 ```
 
-Both read `PAYPULSE_API_URL`, `PAYPULSE_ASSET`, `PAYPULSE_PROTOCOL`, `PAYPULSE_MAX_SPEND_PER_CALL` and `PAYPULSE_SESSION_BUDGET`. The caps are enforced in these processes, never taken from the model.
+Seller side: `npm run sell -- --model <id>` puts any OpenAI-compatible server (default Ollama at `http://localhost:11434/v1`) behind a live PayPulse gateway with its own price and a seller key in `~/.paypulse/seller.json`. Hosted upstreams take `--api-key-env NAME`.
+
+The MCP server and proxy read `PAYPULSE_API_URL`, `PAYPULSE_ASSET`, `PAYPULSE_PROTOCOL`, `PAYPULSE_MAX_SPEND_PER_CALL` and `PAYPULSE_SESSION_BUDGET`. The caps are enforced in these processes, never taken from the model.
 
 MPP channel mode (Stellar reference one-way-channel): add `--protocol mpp`. To redeploy its factory: `scripts/deploy-mpp-factory.sh`.
 
@@ -43,6 +45,7 @@ npm run build           # type-checks backend and frontend
 - `contracts/paypulse-channel/` – Soroban contract (`lib.rs`) and tests (`test.rs`).
 - `backend/src/` – Express metering server: `channelStore.ts` (channel state, billing), `stellar.ts` (Soroban RPC), `crypto.ts` (commitment bytes), `index.ts` (routes), `demoLlm.ts` (upstream LLM or simulator).
 - `frontend/src/lib/paypulseClient.ts` – buyer-side guard shared by the web console and the agent tools.
+- `cli/paypulse-sell.ts` – one-command seller gateway (spawns the backend with the seller's key, upstream and price).
 - `cli/agentClient.ts` – open → stream → sign → settle loop used by `paypulse-cli.ts`, `paypulse-mcp.ts` and `paypulse-proxy.ts`.
 - `frontend/src/wallet.ts` – session key or Freighter for the open transaction; commitments always use a local per-channel key.
 - `backend/src/mpp.ts` – MPP channel mode: factory open, MPP commitment, close.
@@ -53,5 +56,6 @@ npm run build           # type-checks backend and frontend
 - The commitment payload is 115 bytes and must stay byte-identical across `lib.rs`, `backend/src/crypto.ts` and `frontend/src/lib/paypulseClient.ts`. A test checks backend vs client; `build_voucher_message` on the deployed contract is the reference.
 - Clients never sign server-supplied bytes; they rebuild them and cap at chunks received.
 - Only the provider redeems commitments on-chain.
+- The server never runs a keyless hosted upstream: keyless only for `localhost`/`127.*` or `OPENAI_ALLOW_NO_KEY=true` (tested).
 - Spend caps for agents live in the MCP server / proxy, never in tool arguments the model controls.
 - Never commit `backend/.env` or any secret key.
