@@ -689,7 +689,7 @@ export class ChannelStore {
   /**
    * Records one streamed chunk. In non-custodial mode, does NOT sign on the client's behalf;
    * instead signals `needsClientVoucher` every `VOUCHER_INTERVAL_TOKENS` so the client submits
-   * a locally signed PAYPULSE_V1 commitment.
+   * a locally signed PAYPULSE_V2 commitment.
    */
   recordToken(channelId: string): {
     tokenCount: number;
@@ -802,7 +802,7 @@ export class ChannelStore {
   }
 
   /**
-   * Builds the next valid canonical 75-byte voucher challenge for the client to sign
+   * Builds the next valid canonical 115-byte commitment challenge for the client to sign
    * (e.g. for trailing chunks on Stop or 0-spend cooperative close).
    */
   buildNextVoucherChallenge(channelId: string): {
@@ -829,7 +829,7 @@ export class ChannelStore {
   }
 
   /**
-   * Verifies and records a buyer-signed PAYPULSE_V1 micro-voucher sent by the client.
+   * Verifies and records a buyer-signed PAYPULSE_V2 commitment sent by the client.
    */
   submitClientVoucher(input: {
     channelId: string;
@@ -1185,8 +1185,13 @@ export class ChannelStore {
         rec.state.upstreamUsage.completionTokens,
         assetConfig.pricePerTokenStroops,
       );
+      const tokensBelowChunks = rec.state.upstreamUsage.completionTokens < rec.state.tokenCount;
       billingBasis =
-        earnedStroopsBig === cappedTarget ? 'upstream-completion-tokens' : 'rolling-voucher-floor';
+        earnedStroopsBig !== cappedTarget
+          ? 'rolling-voucher-floor'
+          : tokensBelowChunks
+            ? 'upstream-completion-tokens'
+            : 'streamed-chunks';
     }
 
     return {

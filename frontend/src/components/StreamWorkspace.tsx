@@ -5,12 +5,12 @@ import type { AssetSymbol, ChannelStatus, UpstreamUsage } from '../types';
 
 const EXAMPLE_PROMPTS = [
   {
-    label: 'How it works',
-    text: 'Explain in 3 short bullets how PayPulse lets users stop an AI stream early and keep unspent money.',
+    label: 'Prepaid risk',
+    text: 'In 3 short bullets: why is prepaid-credit billing risky for AI agents that call LLM APIs?',
   },
   {
-    label: 'Code walkthrough',
-    text: 'Trace a Soroban channel settlement from open_channel_with_key to close_cooperative payout and buyer refund.',
+    label: 'Payment channels',
+    text: 'Explain how a one-way payment channel works, in 4 short steps, for someone new to crypto.',
   },
   {
     label: 'Agent spending caps',

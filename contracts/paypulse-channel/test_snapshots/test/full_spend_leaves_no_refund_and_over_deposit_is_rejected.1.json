@@ -77,7 +77,7 @@
                   "u32": 500
                 },
                 {
-                  "bytes": "faeb1d60a4a09ae307b5e62f99e585c03b8ae5c15e6e8f4f9d57049b84a8ce4d"
+                  "bytes": "4feeccb10efa7ba047c171fa5eaa406c6bf36a9e0c2f746ea413e24e61d6b253"
                 }
               ]
             }
@@ -135,7 +135,7 @@
                   "u64": 1
                 },
                 {
-                  "bytes": "83387682e4dfa0ceeb859435955df00835c3fb5c2a526b94336b8bdedc78ec893bacfc99699d020b6f923955ea8c13465907717967dad6bf3cb6ae5abe25f30a"
+                  "bytes": "577ff6cb35004dbb8be46aef1004894915eba4ea00b57fbcc0a0bd4830ca4afa7cebace2e12d706b1e8c53df861211a050c61c0902d02f541a8c6770ecdab400"
                 }
               ]
             }
@@ -299,7 +299,7 @@
                         "symbol": "buyer_pubkey"
                       },
                       "val": {
-                        "bytes": "faeb1d60a4a09ae307b5e62f99e585c03b8ae5c15e6e8f4f9d57049b84a8ce4d"
+                        "bytes": "4feeccb10efa7ba047c171fa5eaa406c6bf36a9e0c2f746ea413e24e61d6b253"
                       }
                     },
                     {

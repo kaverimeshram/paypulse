@@ -44,7 +44,7 @@ Instead of pre-buying $20 API credit packs—or submitting an on-chain transacti
 How each session reconciles off-chain usage with on-chain settlement:
 
 1. Client-Signed Escrow — The buyer signs \`open_channel_with_key(buyer, provider, token, deposit, expiry, buyer_pubkey)\`, locking funds on Stellar Testnet and binding their 32-byte Ed25519 public key.
-2. Backpressure-Gated Metering — As chunks stream every 60–120ms, the buyer signs rolling 75-byte \`PAYPULSE_V1\` vouchers every 5 chunks (\`PAYPULSE_V1 || network_id || channel_id || amount_stroops || nonce\`). If the client stops signing, the proxy halts delivery.
+2. Backpressure-Gated Metering — As chunks stream every 60–120ms, the buyer signs rolling 115-byte \`PAYPULSE_V2\` vouchers every 5 chunks (\`PAYPULSE_V1 || network_id || channel_id || amount_stroops || nonce\`). If the client stops signing, the proxy halts delivery.
 3. Instant Circuit Breaker — Pressing **Stop stream** aborts generation on the spot and seals the highest-nonce client voucher.
 4. Atomic Settlement — \`close_cooperative\` verifies the highest-nonce Ed25519 signature via Soroban host crypto (\`env.crypto().ed25519_verify\`), pays the provider what was earned, and refunds every remaining stroop to the buyer in **1 transaction**.`,
   },
@@ -61,7 +61,7 @@ pub fn close_cooperative(
     buyer_sig: BytesN<64>,
 ) -> Result<(i128, i128), Error> {
     // 1. Validate open channel state, deposit cap, and monotonic nonce > channel.nonce.
-    // 2. Verify buyer's Ed25519 signature over PAYPULSE_V1 || network_id || id || amount || nonce.
+    // 2. Verify buyer's Ed25519 signature over PAYPULSE_V2 || network_id || contract || id || amount || nonce.
     // 3. Apply state transition BEFORE external SAC transfers (CEI pattern).
     // 4. Transfer final_amount -> provider, and (deposit - final_amount) -> buyer.
 }
@@ -88,7 +88,7 @@ With PayPulse over Stellar payment channels, an agent runs the full economic loo
 
 const DEFAULT_FALLBACK_BODY = `PayPulse is streaming this response in **Simulator Mode** (no upstream LLM API key configured) while enforcing real Ed25519 micro-voucher metering.
 
-- **Client-Signed Authorization**: Every 5 streamed chunks require a fresh 75-byte \`PAYPULSE_V1\` commitment signed locally by the buyer's Ed25519 key.
+- **Client-Signed Authorization**: Every 5 streamed chunks require a fresh 115-byte \`PAYPULSE_V2\` commitment signed locally by the buyer's Ed25519 key.
 - **Stream Cutoff Enforcement**: If voucher signatures stop arriving—or when you click **Stop stream**—delivery halts immediately so un-authorized chunks are never served.
 - **Usage Reconciliation**: The final settlement receipt distinguishes simulator chunks from upstream provider-reported \`usage\` tokens when connected to Groq, Gemini, OpenRouter, or OpenAI.`;
 
@@ -139,6 +139,8 @@ async function* streamFromOpenAI(
 
   const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/$/, '');
   const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+  const reasoningEffort =
+    process.env.OPENAI_REASONING_EFFORT?.trim() || (/gpt-oss|o\d|reason/i.test(model) ? 'low' : '');
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -151,12 +153,20 @@ async function* streamFromOpenAI(
       model,
       stream: true,
       stream_options: { include_usage: true },
-      max_tokens: 450,
+      max_tokens: Number(process.env.OPENAI_MAX_TOKENS ?? '1024'),
+      // Reasoning models (e.g. gpt-oss) can spend the whole budget on hidden
+      // reasoning; keep it low so the buyer actually receives an answer.
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       messages: [
         {
           role: 'system',
           content:
-            'You are an AI model running behind the PayPulse pay-per-token Stellar metering gateway. Give concise, crisp, technically accurate answers.',
+            'You are an AI model served through PayPulse, a pay-per-token gateway on Stellar. Facts about PayPulse, ' +
+            'if asked: the buyer locks a capped deposit in a Soroban payment channel; every few streamed chunks the ' +
+            "buyer's client signs a cumulative Ed25519 commitment after checking it against the chunks it received; " +
+            'if signing stops, the stream stops; at the end the provider redeems the latest commitment in one ' +
+            'transaction that pays for chunks delivered and refunds the rest. Do not invent other PayPulse details; ' +
+            'if you do not know, say so. Give concise, accurate answers.',
         },
         { role: 'user', content: prompt },
       ],

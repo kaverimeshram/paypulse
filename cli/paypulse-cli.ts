@@ -5,7 +5,7 @@
  * The CLI keeps the buyer's Stellar account keypair and Ed25519 voucher signing keypair
  * strictly local (never sent to the proxy server):
  *   1. Prepares & locally signs `open_channel_with_key` XDR (auto-funding XLM via Friendbot if needed)
- *   2. Streams metered inference and locally signs rolling 75-byte PAYPULSE_V1 vouchers on demand
+ *   2. Streams metered inference and locally signs rolling 115-byte PAYPULSE_V2 vouchers on demand
  *   3. Supports circuit-breaker `--max-tokens` cutoffs and atomic 1-tx settlement
  */
 

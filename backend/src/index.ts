@@ -489,7 +489,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
             'An open PayPulse channel is required. Open one via /api/channel/prepare-open + /api/channel/submit-open, then send X-PayPulse-Channel-Id plus "Authorization: Bearer <accessToken>".',
         },
         payment: {
-          protocol: 'paypulse-v1-custom-402',
+          protocol: 'paypulse-v2',
           network: 'stellar-testnet',
           networkPassphrase: getNetworkPassphrase(),
           contractId: getContractId(),

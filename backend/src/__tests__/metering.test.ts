@@ -28,7 +28,7 @@ import {
   buildCommitmentMessage,
 } from '../../../frontend/src/lib/paypulseClient.js';
 
-const CONTRACT = 'CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5';
+const CONTRACT = 'CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX';
 import {
   getLiveConfigDiagnostics,
   getStellarMode,
@@ -276,7 +276,7 @@ describe('Non-Custodial ChannelStore, Backpressure & Persistence', () => {
     const buyerKp = Keypair.random();
     const providerKp = Keypair.random();
     const attackerKp = Keypair.random();
-    const contractId = 'CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5';
+    const contractId = 'CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX';
     const tokenAddress = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
     const voucherPubKey = Buffer.alloc(32, 9);
     const acc = {

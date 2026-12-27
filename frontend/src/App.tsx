@@ -44,7 +44,7 @@ function pinnedContractId(health: HealthInfo): string {
 }
 
 const DEFAULT_PROMPT =
-  'Explain how PayPulse reconciles streamed AI chunks, client-signed vouchers, and Soroban settlement.';
+  'In 4 short bullets: why should an AI agent pay per token streamed instead of buying prepaid credits?';
 
 export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -666,7 +666,7 @@ export function App() {
             >
               PayPulse overview
             </button>
-            <span>Non-custodial buyer-signed PAYPULSE_V1 vouchers on Stellar Soroban.</span>
+            <span>Non-custodial buyer-signed PAYPULSE_V2 commitments on Stellar Soroban.</span>
           </footer>
         </div>
       )}
