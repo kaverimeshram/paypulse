@@ -68,6 +68,7 @@ const primaryBtn =
 const sectionWrap = 'mx-auto w-full max-w-[1320px] px-5 sm:px-8 lg:px-12';
 
 export function LandingPage({ backendStatus, health, onRetry, onOpenConsole }: LandingPageProps) {
+  const apiOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787';
   const contractHref = health?.contractId ? `${EXPLORER}/contract/${health.contractId}` : null;
 
   return (
@@ -205,7 +206,7 @@ export function LandingPage({ backendStatus, health, onRetry, onOpenConsole }: L
           </div>
         </section>
 
-        {/* Agent drop-ins */}
+        {/* Agent drop-ins (commands point at the server hosting this page) */}
         <section id="agents" className={`${sectionWrap} grid gap-8 py-16 sm:py-20 lg:grid-cols-[0.8fr_1.2fr] lg:gap-16 lg:py-24`}>
           <div>
             <h2 className="max-w-md font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">Your agent doesn't change.</h2>
@@ -215,8 +216,8 @@ export function LandingPage({ backendStatus, health, onRetry, onOpenConsole }: L
           </div>
           <div className="min-w-0 space-y-4">
             {[
-              ['MCP: Claude Code, Claude Desktop, Cursor', 'claude mcp add paypulse -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 \\\n  -- npx --prefix backend tsx cli/paypulse-mcp.ts'],
-              ['OpenAI SDK or any OpenAI-compatible client', "npx --prefix backend tsx cli/paypulse-proxy.ts\n\nnew OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' })"],
+              ['MCP: Claude Code, Claude Desktop, Cursor', `claude mcp add paypulse -e PAYPULSE_API_URL=${apiOrigin} \\\n  -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -- npx --prefix backend tsx cli/paypulse-mcp.ts`],
+              ['OpenAI SDK or any OpenAI-compatible client', `PAYPULSE_API_URL=${apiOrigin} npx --prefix backend tsx cli/paypulse-proxy.ts\n\nnew OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' })`],
             ].map(([label, code]) => (
               <div key={label} className="rounded-xl border border-white/[0.08] bg-[#0b0f13]">
                 <p className="border-b border-white/[0.08] px-4 py-2.5 text-xs font-medium text-slate-300">{label}</p>

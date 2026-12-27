@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+target
+contracts/**/target
+backend/data
+**/.env
+**/.env.*
+!.env.example
+.git
+*.log
+.DS_Store
+.100x

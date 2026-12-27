@@ -9,6 +9,8 @@ Two channel backends, one streaming protocol:
 
 Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM.
 
+**Live demo (Testnet, real model, real settlement):** [paypulse-production-46fd308a.up.railway.app](https://paypulse-production-46fd308a.up.railway.app) → **Open console** → **Start Stream**. No wallet needed; a Testnet account is created and funded for you. Or connect Freighter.
+
 > SDF's own Full Orbit idea list asks for this: *"Pay per token. Streaming micropayments for AI inference over MPP payment channels, metered by the second or by the token."* MPP sessions are live on Stellar, but today they are priced per HTTP request, and Stellar has no MPP session profile yet ([stellar-mpp-sdk#56](https://github.com/stellar/stellar-mpp-sdk/issues/56)). Tempo already has pay-per-token inference. PayPulse brings it to Stellar.
 
 ## Who it's for
@@ -32,14 +34,14 @@ Agents shouldn't need a payments SDK. Two drop-ins wrap the same non-custodial c
 
 ```bash
 claude mcp add paypulse \
-  -e PAYPULSE_API_URL=http://localhost:8787 -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -e PAYPULSE_SESSION_BUDGET=1 \
+  -e PAYPULSE_API_URL=https://paypulse-production-46fd308a.up.railway.app -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -e PAYPULSE_SESSION_BUDGET=1 \
   -- npx --prefix /path/to/paypulse/backend tsx /path/to/paypulse/cli/paypulse-mcp.ts
 ```
 
 **OpenAI-compatible local proxy** for the OpenAI SDK or any client that takes an OpenAI `baseURL` (verified with the official `openai` SDK). Each request opens a capped channel, streams, and settles. The response carries a `paypulse` field with the paid and refunded amounts and the explorer links.
 
 ```bash
-PAYPULSE_PROTOCOL=mpp PAYPULSE_MAX_SPEND_PER_CALL=0.2 npx --prefix backend tsx cli/paypulse-proxy.ts   # http://127.0.0.1:8788/v1
+PAYPULSE_API_URL=https://paypulse-production-46fd308a.up.railway.app PAYPULSE_PROTOCOL=mpp PAYPULSE_MAX_SPEND_PER_CALL=0.2 npx --prefix backend tsx cli/paypulse-proxy.ts   # http://127.0.0.1:8788/v1
 ```
 
 ```js
@@ -116,6 +118,8 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
   npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 40
 ```
 
+**Docker / Railway:** `docker build -t paypulse . && docker run -p 8787:8787 --env-file backend/.env paypulse`. The live demo runs this Dockerfile on Railway, with a volume at `/data` (`PAYPULSE_DATA_DIR=/data`).
+
 **Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (17 tests) · `npm run build`
 
 ## Security model
@@ -186,7 +190,7 @@ Built during the window:
 - Rewrote the contract: provider-only redemption, partial `settle`, `top_up`, constructor-set admin/allowlist, contract-bound `PAYPULSE_V2` commitments, no key rotation, 11 attack tests. Redeployed as `CB5EYH…P6CX`.
 - Non-custodial client signing with a client-side open-transaction check and `SpendGuard` (browser + CLI).
 - SSE backpressure gating, OpenAI-compatible 402 gateway, upstream usage reconciliation (buyer-safe).
-- Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Railway config.
+- Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Dockerfile + Railway deploy with a persistent volume.
 - MPP channel mode on Stellar's reference one-way-channel via factory, with client-side code pinning.
 - MCP server and OpenAI-compatible local proxy for agents, plus Freighter signing in the console.
 - Live XLM, USDC and MPP runs with a real LLM (tables above).
