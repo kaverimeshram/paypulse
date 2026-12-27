@@ -22,32 +22,70 @@ import {
 } from '../crypto.js';
 import { tokenizeText } from '../demoLlm.js';
 import {
+  GuardError,
+  SpendGuard,
+  assertOpenTransaction,
+  buildCommitmentMessage,
+} from '../../../frontend/src/lib/paypulseClient.js';
+
+const CONTRACT = 'CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5';
+import {
   getLiveConfigDiagnostics,
   getStellarMode,
   verifySignedOpenChannelXdr,
 } from '../stellar.js';
 
 describe('PayPulse Ed25519 Voucher Protocol', () => {
-  it('constructs the exact 75-byte canonical payload matching Soroban contract', () => {
+  it('constructs the exact 115-byte PAYPULSE_V2 payload bound to the contract', () => {
     const networkId = computeNetworkId();
     const message = buildVoucherMessage({
       networkId,
+      contractId: CONTRACT,
       onChainChannelId: 42n,
       amountStroops: 120_000n,
       nonce: 7n,
     });
 
-    assert.equal(message.length, 75);
-    assert.equal(message.subarray(0, 11).toString('ascii'), 'PAYPULSE_V1');
+    assert.equal(message.length, 115);
+    assert.equal(message.subarray(0, 11).toString('ascii'), 'PAYPULSE_V2');
     assert.deepEqual(message.subarray(11, 43), networkId);
-    assert.equal(message.readBigUInt64BE(43), 42n);
-    assert.equal(message.readBigUInt64BE(67), 7n);
+    assert.deepEqual(message.subarray(43, 83), Buffer.from(new Address(CONTRACT).toScVal().toXDR()));
+    assert.equal(message.readBigUInt64BE(83), 42n);
+    assert.equal(message.readBigUInt64BE(107), 7n);
+
+    const other = buildVoucherMessage({
+      networkId,
+      contractId: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      onChainChannelId: 42n,
+      amountStroops: 120_000n,
+      nonce: 7n,
+    });
+    assert.notDeepEqual(message, other);
+  });
+
+  it('client guard builds byte-identical commitments to the server', () => {
+    const server = buildVoucherMessage({
+      networkId: computeNetworkId(Networks.TESTNET),
+      contractId: CONTRACT,
+      onChainChannelId: 9n,
+      amountStroops: 12_345n,
+      nonce: 3n,
+    });
+    const client = buildCommitmentMessage({
+      networkPassphrase: Networks.TESTNET,
+      contractId: CONTRACT,
+      onChainChannelId: 9n,
+      cumulativeAmount: 12_345n,
+      nonce: 3n,
+    });
+    assert.equal(Buffer.from(client).toString('hex'), server.toString('hex'));
   });
 
   it('signs and verifies valid Ed25519 vouchers and rejects tampering', () => {
     const kp = generateEd25519Keypair();
     const msg = buildVoucherMessage({
       networkId: computeNetworkId(),
+      contractId: CONTRACT,
       onChainChannelId: 1n,
       amountStroops: 10_000n,
       nonce: 3n,
@@ -317,6 +355,103 @@ describe('Non-Custodial ChannelStore, Backpressure & Persistence', () => {
     const tokens = tokenizeText('PayPulse streams AI tokens on Stellar.');
     assert.ok(tokens.length >= 5);
     assert.equal(tokens.join(''), 'PayPulse streams AI tokens on Stellar.');
+  });
+});
+
+describe('Buyer protections', () => {
+  it('never bills more chunks than were delivered, even if upstream reports more tokens', () => {
+    const clientKp = generateEd25519Keypair();
+    const store = new ChannelStore({ persistPath: null });
+    const opened = store.openChannel({
+      asset: 'XLM',
+      depositAmount: 0.5,
+      buyerPublicKeyHex: clientKp.publicKeyHex,
+      forceSandbox: true,
+    });
+    store.beginStream(opened.channelId);
+    for (let i = 0; i < 3; i += 1) store.recordToken(opened.channelId);
+    store.recordUpstreamUsage(opened.channelId, { promptTokens: 5, completionTokens: 500, totalTokens: 505 });
+    assert.equal(store.buildNextVoucherChallenge(opened.channelId).amountStroops, '3000');
+  });
+
+  it('issues a channel access token only to the opener', () => {
+    const store = new ChannelStore({ persistPath: null });
+    const opened = store.openChannel({ asset: 'XLM', depositAmount: 0.5, forceSandbox: true });
+    assert.match(opened.accessToken, /^ppk_/);
+    assert.equal(store.hasAccess(opened.channelId, opened.accessToken), true);
+    assert.equal(store.hasAccess(opened.channelId, 'ppk_wrong'), false);
+    assert.equal(store.hasAccess(opened.channelId, undefined), false);
+    assert.equal('accessToken' in (store.getChannel(opened.channelId) ?? {}), false);
+  });
+
+  it('client SpendGuard refuses to sign more than it received or server-altered bytes', () => {
+    const guard = new SpendGuard({
+      networkPassphrase: Networks.TESTNET,
+      contractId: CONTRACT,
+      onChainChannelId: 4n,
+      depositStroops: 5_000_000n,
+      pricePerChunkStroops: 1_000n,
+    });
+    for (let i = 0; i < 5; i += 1) guard.noteChunk();
+
+    // Malicious server asks for the whole deposit after 5 chunks.
+    assert.throws(() => guard.approve({ nextNonce: 1, amountStroops: '5000000' }), GuardError);
+
+    // Honest amount, but server tampers the bytes it wants signed.
+    const tampered = Buffer.from(
+      buildCommitmentMessage({
+        networkPassphrase: Networks.TESTNET,
+        contractId: CONTRACT,
+        onChainChannelId: 4n,
+        cumulativeAmount: 5_000_000n,
+        nonce: 1n,
+      }),
+    ).toString('hex');
+    assert.throws(() => guard.approve({ nextNonce: 1, amountStroops: '5000', messageHex: tampered }), GuardError);
+
+    const ok = guard.approve({ nextNonce: 1, amountStroops: '5000' });
+    assert.equal(ok.message.length, 115);
+    // Replayed nonce and lowered amount are refused.
+    assert.throws(() => guard.approve({ nextNonce: 1, amountStroops: '5000' }), GuardError);
+    guard.noteChunk();
+    assert.throws(() => guard.approve({ nextNonce: 2, amountStroops: '4000' }), GuardError);
+  });
+
+  it('client rejects an open transaction that is not exactly the requested deposit', () => {
+    const buyer = Keypair.random();
+    const provider = Keypair.random();
+    const token = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+    const pk = Buffer.alloc(32, 7);
+    const acc = { accountId: () => buyer.publicKey(), sequenceNumber: () => '1', incrementSequenceNumber: () => {} };
+    const build = (deposit: bigint, fee = BASE_FEE, fn = 'open_channel_with_key') =>
+      new TransactionBuilder(acc, { fee, networkPassphrase: Networks.TESTNET })
+        .addOperation(
+          new Contract(CONTRACT).call(
+            fn,
+            new Address(buyer.publicKey()).toScVal(),
+            new Address(provider.publicKey()).toScVal(),
+            new Address(token).toScVal(),
+            nativeToScVal(deposit, { type: 'i128' }),
+            nativeToScVal(2000, { type: 'u32' }),
+            nativeToScVal(pk, { type: 'bytes' }),
+          ),
+        )
+        .setTimeout(60)
+        .build()
+        .toXDR();
+    const expect = {
+      networkPassphrase: Networks.TESTNET,
+      contractId: CONTRACT,
+      buyerAddress: buyer.publicKey(),
+      providerAddress: provider.publicKey(),
+      tokenAddress: token,
+      depositStroops: 5_000_000n,
+      voucherPublicKeyHex: pk.toString('hex'),
+    };
+    assert.ok(assertOpenTransaction({ ...expect, unsignedXdr: build(5_000_000n) }));
+    assert.throws(() => assertOpenTransaction({ ...expect, unsignedXdr: build(500_000_000n) }), /Deposit/);
+    assert.throws(() => assertOpenTransaction({ ...expect, unsignedXdr: build(5_000_000n, '900000000') }), /Fee/);
+    assert.throws(() => assertOpenTransaction({ ...expect, unsignedXdr: build(5_000_000n, BASE_FEE, 'top_up') }), /expected open_channel_with_key/);
   });
 });
 

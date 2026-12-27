@@ -56,6 +56,20 @@ interface InternalChannelRecord {
   accumulatedElapsedMs: number;
   activeAbortController: AbortController | null;
   pendingAckResolvers: Array<() => void>;
+  /** SHA-256 of the bearer token handed only to the channel opener. */
+  accessTokenHash: string;
+}
+
+const DRAFT_TTL_MS = 10 * 60_000;
+const MAX_PENDING_DRAFTS = 500;
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function newAccessToken(): { token: string; hash: string } {
+  const token = `ppk_${crypto.randomBytes(24).toString('base64url')}`;
+  return { token, hash: hashToken(token) };
 }
 
 interface PendingOpenDraft {
@@ -81,7 +95,10 @@ interface PersistedRecord {
   lastVoucherTokenCount: number;
   nonce: number;
   accumulatedElapsedMs: number;
+  accessTokenHash?: string;
 }
+
+export type OpenedChannel = ChannelState & { accessToken: string };
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PERSIST_PATH = path.resolve(currentDir, '../data/channels.json');
@@ -149,6 +166,8 @@ export class ChannelStore {
           accumulatedElapsedMs: item.accumulatedElapsedMs,
           activeAbortController: null,
           pendingAckResolvers: [],
+          // Records written before access tokens existed cannot be used by anyone.
+          accessTokenHash: item.accessTokenHash ?? '',
         });
       }
     } catch {
@@ -171,6 +190,7 @@ export class ChannelStore {
           lastVoucherTokenCount: rec.lastVoucherTokenCount,
           nonce: rec.nonce,
           accumulatedElapsedMs: rec.accumulatedElapsedMs,
+          accessTokenHash: rec.accessTokenHash,
         });
       }
       const tmp = `${this.persistPath}.tmp`;
@@ -182,6 +202,18 @@ export class ChannelStore {
       fs.renameSync(tmp, this.persistPath);
     } catch {
       // Best-effort persistence.
+    }
+  }
+
+  private pruneDrafts(): void {
+    const now = Date.now();
+    for (const [id, d] of this.drafts) {
+      if (now - d.createdAtMs > DRAFT_TTL_MS) this.drafts.delete(id);
+    }
+    while (this.drafts.size >= MAX_PENDING_DRAFTS) {
+      const oldest = this.drafts.keys().next().value;
+      if (oldest === undefined) break;
+      this.drafts.delete(oldest);
     }
   }
 
@@ -246,7 +278,8 @@ export class ChannelStore {
       buyerVoucherPubKeyRaw,
     });
 
-    const draftId = `draft_${crypto.randomBytes(6).toString('hex')}`;
+    this.pruneDrafts();
+    const draftId = `draft_${crypto.randomBytes(12).toString('hex')}`;
     this.drafts.set(draftId, {
       draftId,
       asset: assetConfig.symbol,
@@ -282,7 +315,8 @@ export class ChannelStore {
   async submitSignedOpenAsync(input: {
     draftId: string;
     signedXdr: string;
-  }): Promise<ChannelState> {
+  }): Promise<OpenedChannel> {
+    this.pruneDrafts();
     const draft = this.drafts.get(input.draftId);
     if (!draft) {
       throw new Error(`Open channel draft "${input.draftId}" not found or expired.`);
@@ -302,6 +336,7 @@ export class ChannelStore {
 
     this.drafts.delete(input.draftId);
     const runtime = getLlmRuntimeInfo();
+    const access = newAccessToken();
     const shortRand = crypto.randomBytes(4).toString('hex');
     const channelId = `pp_${draft.asset.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
 
@@ -358,10 +393,11 @@ export class ChannelStore {
       accumulatedElapsedMs: 0,
       activeAbortController: null,
       pendingAckResolvers: [],
+      accessTokenHash: access.hash,
     });
 
     this.persistToDisk();
-    return this.cloneState(state);
+    return { ...this.cloneState(state), accessToken: access.token };
   }
 
   /**
@@ -376,7 +412,7 @@ export class ChannelStore {
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
     forceSandbox?: boolean;
-  }): Promise<ChannelState> {
+  }): Promise<OpenedChannel> {
     if (input.forceSandbox || !isLiveTestnetConfigured()) {
       return this.openChannel({ ...input, forceSandbox: Boolean(input.forceSandbox) });
     }
@@ -421,6 +457,7 @@ export class ChannelStore {
     }
 
     const runtime = getLlmRuntimeInfo();
+    const access = newAccessToken();
     const shortRand = crypto.randomBytes(4).toString('hex');
     const channelId = `pp_${assetConfig.symbol.toLowerCase()}_${liveOpen.onChainChannelId.toString()}_${shortRand}`;
 
@@ -477,10 +514,11 @@ export class ChannelStore {
       accumulatedElapsedMs: 0,
       activeAbortController: null,
       pendingAckResolvers: [],
+      accessTokenHash: access.hash,
     });
 
     this.persistToDisk();
-    return this.cloneState(state);
+    return { ...this.cloneState(state), accessToken: access.token };
   }
 
   openChannel(input: {
@@ -491,7 +529,7 @@ export class ChannelStore {
     buyerSeedHex?: string;
     expiryOffsetLedgers?: number;
     forceSandbox?: boolean;
-  }): ChannelState {
+  }): OpenedChannel {
     const assetConfig = getAssetConfig(input.asset ?? 'XLM');
     const depositAmount = Number(input.depositAmount ?? (assetConfig.symbol === 'XLM' ? 0.5 : 0.05));
     if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
@@ -526,6 +564,7 @@ export class ChannelStore {
     const currentLedger = getSimulatedCurrentLedger();
     const expiryOffset = Math.max(20, Math.floor(input.expiryOffsetLedgers ?? 1_000));
     const runtime = getLlmRuntimeInfo();
+    const access = newAccessToken();
 
     const state: ChannelState = {
       channelId,
@@ -580,10 +619,20 @@ export class ChannelStore {
       accumulatedElapsedMs: 0,
       activeAbortController: null,
       pendingAckResolvers: [],
+      accessTokenHash: access.hash,
     });
 
     this.persistToDisk();
-    return this.cloneState(state);
+    return { ...this.cloneState(state), accessToken: access.token };
+  }
+
+  /** Constant-time check of the opener's bearer token for a channel. */
+  hasAccess(channelId: string, token: string | undefined | null): boolean {
+    const rec = this.channels.get(channelId);
+    if (!rec || !rec.accessTokenHash || !token) return false;
+    const a = Buffer.from(rec.accessTokenHash, 'hex');
+    const b = Buffer.from(hashToken(token.trim()), 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   getChannel(channelId: string): ChannelState | null {
@@ -624,8 +673,7 @@ export class ChannelStore {
     // Reconcile billable stroops against upstream completion_tokens without dropping below
     // any already-signed rolling voucher commitment or exceeding channel deposit.
     const assetConfig = getAssetConfig(rec.state.asset);
-    const usageStroops = BigInt(Math.max(0, usage.completionTokens)) * assetConfig.pricePerTokenStroops;
-    const cappedUsageStroops = usageStroops > rec.depositStroopsBig ? rec.depositStroopsBig : usageStroops;
+    const cappedUsageStroops = this.billableFromUsage(rec, usage.completionTokens, assetConfig.pricePerTokenStroops);
     const reconciledStroops =
       cappedUsageStroops < rec.acknowledgedStroopsBig ? rec.acknowledgedStroopsBig : cappedUsageStroops;
 
@@ -706,6 +754,7 @@ export class ChannelStore {
         const nextNonce = rec.nonce + 1;
         const msg = buildVoucherMessage({
           networkId: rec.networkId,
+          contractId: rec.state.contractId,
           onChainChannelId: rec.onChainChannelIdBig,
           amountStroops: rec.spentStroopsBig,
           nonce: BigInt(nextNonce),
@@ -726,6 +775,7 @@ export class ChannelStore {
       const nextNonce = rec.nonce + 1;
       const msg = buildVoucherMessage({
         networkId: rec.networkId,
+        contractId: rec.state.contractId,
         onChainChannelId: rec.onChainChannelIdBig,
         amountStroops: rec.spentStroopsBig,
         nonce: BigInt(nextNonce),
@@ -765,6 +815,7 @@ export class ChannelStore {
     const nextNonce = rec.nonce + 1;
     const msg = buildVoucherMessage({
       networkId: rec.networkId,
+      contractId: rec.state.contractId,
       onChainChannelId: rec.onChainChannelIdBig,
       amountStroops: rec.spentStroopsBig,
       nonce: BigInt(nextNonce),
@@ -807,6 +858,7 @@ export class ChannelStore {
 
     const canonicalMessage = buildVoucherMessage({
       networkId: rec.networkId,
+      contractId: rec.state.contractId,
       onChainChannelId: rec.onChainChannelIdBig,
       amountStroops: amountStroopsBig,
       nonce: BigInt(nonce),
@@ -1128,10 +1180,11 @@ export class ChannelStore {
 
     let billingBasis: BillingBasis = 'streamed-chunks';
     if (rec.state.upstreamUsage) {
-      const targetUsageStroops =
-        BigInt(Math.max(0, rec.state.upstreamUsage.completionTokens)) * assetConfig.pricePerTokenStroops;
-      const cappedTarget =
-        targetUsageStroops > rec.depositStroopsBig ? rec.depositStroopsBig : targetUsageStroops;
+      const cappedTarget = this.billableFromUsage(
+        rec,
+        rec.state.upstreamUsage.completionTokens,
+        assetConfig.pricePerTokenStroops,
+      );
       billingBasis =
         earnedStroopsBig === cappedTarget ? 'upstream-completion-tokens' : 'rolling-voucher-floor';
     }
@@ -1177,6 +1230,17 @@ export class ChannelStore {
     };
   }
 
+  /**
+   * Buyer-protective bill: the lower of chunks actually delivered and the
+   * upstream model's reported completion tokens, capped at the deposit. The
+   * client enforces the same cap, so reconciliation can only lower a bill.
+   */
+  private billableFromUsage(rec: InternalChannelRecord, completionTokens: number, price: bigint): bigint {
+    const units = Math.min(rec.state.tokenCount, Math.max(0, Math.floor(completionTokens)));
+    const stroops = BigInt(units) * price;
+    return stroops > rec.depositStroopsBig ? rec.depositStroopsBig : stroops;
+  }
+
   private emitServerTestVoucher(rec: InternalChannelRecord): SignedVoucher {
     if (!rec.buyerKeypair) {
       throw new Error('Cannot server-sign voucher for a non-custodial channel.');
@@ -1187,6 +1251,7 @@ export class ChannelStore {
 
     const message = buildVoucherMessage({
       networkId: rec.networkId,
+      contractId: rec.state.contractId,
       onChainChannelId: rec.onChainChannelIdBig,
       amountStroops: rec.spentStroopsBig,
       nonce: BigInt(rec.nonce),

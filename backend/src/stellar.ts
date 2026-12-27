@@ -15,7 +15,7 @@ import {
 import type { ChannelState } from './types.js';
 
 export const DEPLOYED_TESTNET_CONTRACT_ID =
-  'CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5';
+  'CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX';
 export const ESTIMATED_TX_FEE_UNITS = 0.00001; // 100 stroops baseline Stellar inclusion fee
 
 export type LiveChannelErrorCode =

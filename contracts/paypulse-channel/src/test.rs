@@ -6,18 +6,22 @@ use rand_core::OsRng;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     token::{Client as TokenClient, StellarAssetClient},
-    Address, BytesN, Env,
+    vec, Address, BytesN, Env,
 };
 
-struct TestFixture {
+const MINTED: i128 = 1_000_000_000;
+
+struct Fixture {
     env: Env,
     contract_id: Address,
     token_id: Address,
+    admin: Address,
     buyer: Address,
     provider: Address,
+    key: SigningKey,
 }
 
-impl TestFixture {
+impl Fixture {
     fn client(&self) -> PaymentChannelClient<'_> {
         PaymentChannelClient::new(&self.env, &self.contract_id)
     }
@@ -25,221 +29,271 @@ impl TestFixture {
     fn token(&self) -> TokenClient<'_> {
         TokenClient::new(&self.env, &self.token_id)
     }
-}
 
-fn setup() -> TestFixture {
-    let env = Env::default();
-    env.mock_all_auths();
+    fn pubkey(&self) -> BytesN<32> {
+        BytesN::from_array(&self.env, &self.key.verifying_key().to_bytes())
+    }
 
-    let contract_id = env.register(PaymentChannel, ());
+    fn open(&self, deposit: i128, ledgers: u32) -> u64 {
+        let expiry = self.env.ledger().sequence() + ledgers;
+        self.client().open_channel_with_key(
+            &self.buyer,
+            &self.provider,
+            &self.token_id,
+            &deposit,
+            &expiry,
+            &self.pubkey(),
+        )
+    }
 
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract_v2(token_admin);
-    let token_id = token_contract.address();
-    let sac = StellarAssetClient::new(&env, &token_id);
-
-    let buyer = Address::generate(&env);
-    let provider = Address::generate(&env);
-
-    // Mint 100.0000000 USDC (7 decimals) to buyer.
-    sac.mint(&buyer, &1_000_000_000);
-
-    TestFixture {
-        env,
-        contract_id,
-        token_id,
-        buyer,
-        provider,
+    fn sign(&self, channel_id: u64, amount: i128, nonce: u64) -> BytesN<64> {
+        sign_with(&self.env, &self.client(), &self.key, channel_id, amount, nonce)
     }
 }
 
-fn sign_voucher(
+fn sign_with(
     env: &Env,
     client: &PaymentChannelClient<'_>,
-    signing_key: &SigningKey,
+    key: &SigningKey,
     channel_id: u64,
-    final_amount: i128,
+    amount: i128,
     nonce: u64,
 ) -> BytesN<64> {
-    let msg = client.build_voucher_message(&channel_id, &final_amount, &nonce);
-    let mut buf = [0u8; 75];
-    assert_eq!(msg.len(), 75);
+    let msg = client.build_voucher_message(&channel_id, &amount, &nonce);
+    let mut buf = [0u8; 115];
+    assert_eq!(msg.len(), 115);
     msg.copy_into_slice(&mut buf);
-    let sig = signing_key.sign(&buf);
-    BytesN::from_array(env, &sig.to_bytes())
+    BytesN::from_array(env, &key.sign(&buf).to_bytes())
+}
+
+fn setup() -> Fixture {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let token_admin = Address::generate(&env);
+    let token_id = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(PaymentChannel, (admin.clone(), vec![&env, token_id.clone()]));
+
+    let buyer = Address::generate(&env);
+    let provider = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&buyer, &MINTED);
+
+    Fixture {
+        env,
+        contract_id,
+        token_id,
+        admin,
+        buyer,
+        provider,
+        key: SigningKey::generate(&mut OsRng),
+    }
 }
 
 #[test]
-fn test_open_and_cooperative_close_with_ed25519_voucher() {
+fn provider_closes_with_latest_commitment_and_buyer_gets_refund() {
     let f = setup();
-    let client = f.client();
-    let token = f.token();
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let buyer_pubkey = BytesN::from_array(&f.env, &signing_key.verifying_key().to_bytes());
+    let id = f.open(500_000, 1_000);
+    assert_eq!(f.token().balance(&f.contract_id), 500_000);
 
-    let deposit: i128 = 500_000; // $0.0500000 USDC
-    let expiry = f.env.ledger().sequence() + 1_000;
+    let sig = f.sign(id, 120_000, 3);
+    let (paid, refunded) = f.client().close_cooperative(&id, &120_000, &3, &sig);
 
-    let channel_id = client.open_channel(&f.buyer, &f.provider, &f.token_id, &deposit, &expiry);
-    assert_eq!(channel_id, 1);
-    assert_eq!(token.balance(&f.contract_id), deposit);
+    // The provider, not the buyer, authorized the close.
+    let auths = f.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, f.provider);
 
-    // Bind buyer's Ed25519 voucher signing key.
-    client.register_voucher_key(&channel_id, &buyer_pubkey);
+    assert_eq!((paid, refunded), (120_000, 380_000));
+    assert_eq!(f.token().balance(&f.provider), 120_000);
+    assert_eq!(f.token().balance(&f.buyer), MINTED - 120_000);
+    assert_eq!(f.token().balance(&f.contract_id), 0);
 
-    // Simulate 3 rolling off-chain micro-vouchers; settle only with the highest nonce (#3).
-    let final_amount: i128 = 120_000; // $0.0120000 (600 tokens @ $0.00002/tok)
-    let nonce: u64 = 3;
-    let sig = sign_voucher(&f.env, &client, &signing_key, channel_id, final_amount, nonce);
-
-    let (paid, refunded) = client.close_cooperative(&channel_id, &final_amount, &nonce, &sig);
-
-    assert_eq!(paid, 120_000);
-    assert_eq!(refunded, 380_000);
-    assert_eq!(token.balance(&f.provider), 120_000);
-    assert_eq!(token.balance(&f.buyer), 1_000_000_000 - 120_000);
-    assert_eq!(token.balance(&f.contract_id), 0);
-
-    let ch = client.get_channel(&channel_id);
+    let ch = f.client().get_channel(&id);
     assert_eq!(ch.status, ChannelStatus::ClosedCooperative);
     assert_eq!(ch.nonce, 3);
     assert_eq!(ch.settled_amount, 120_000);
     assert_eq!(ch.refunded_amount, 380_000);
 }
 
+/// Attack: the buyer holds the commitment key, signs "0 owed" with a huge nonce
+/// and tries to close before the provider redeems. Without provider auth it fails.
 #[test]
-fn test_open_channel_with_key_and_zero_refund_full_spend() {
+fn buyer_cannot_close_with_self_signed_zero_commitment() {
     let f = setup();
-    let client = f.client();
-    let token = f.token();
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let buyer_pubkey = BytesN::from_array(&f.env, &signing_key.verifying_key().to_bytes());
+    let id = f.open(500_000, 1_000);
 
-    let deposit: i128 = 100_000;
-    let expiry = f.env.ledger().sequence() + 500;
-    let channel_id = client.open_channel_with_key(
-        &f.buyer,
-        &f.provider,
-        &f.token_id,
-        &deposit,
-        &expiry,
-        &buyer_pubkey,
+    let sig = f.sign(id, 0, u64::MAX);
+    f.env.set_auths(&[]); // nobody's auth is mocked any more
+    let res = f.client().try_close_cooperative(&id, &0, &u64::MAX, &sig);
+    assert!(res.is_err());
+
+    // Funds stay locked for the provider to redeem.
+    assert_eq!(f.token().balance(&f.contract_id), 500_000);
+    assert_eq!(f.client().get_channel(&id).status, ChannelStatus::Open);
+}
+
+#[test]
+fn settle_also_requires_provider_auth() {
+    let f = setup();
+    let id = f.open(500_000, 1_000);
+    let sig = f.sign(id, 10_000, 1);
+    f.env.set_auths(&[]);
+    assert!(f.client().try_settle(&id, &10_000, &1, &sig).is_err());
+}
+
+#[test]
+fn forged_commitment_is_rejected() {
+    let f = setup();
+    let id = f.open(500_000, 1_000);
+    let attacker = SigningKey::generate(&mut OsRng);
+    let bad = sign_with(&f.env, &f.client(), &attacker, id, 500_000, 1);
+    assert!(f.client().try_close_cooperative(&id, &500_000, &1, &bad).is_err());
+    assert_eq!(f.token().balance(&f.contract_id), 500_000);
+}
+
+/// A commitment signed for one PayPulse deployment cannot be replayed on another.
+#[test]
+fn commitment_is_bound_to_contract_address() {
+    let f = setup();
+    let id = f.open(500_000, 1_000);
+
+    let other_id = f
+        .env
+        .register(PaymentChannel, (f.admin.clone(), vec![&f.env, f.token_id.clone()]));
+    let other = PaymentChannelClient::new(&f.env, &other_id);
+    assert_ne!(
+        f.client().build_voucher_message(&id, &1, &1),
+        other.build_voucher_message(&id, &1, &1)
     );
 
-    let sig = sign_voucher(&f.env, &client, &signing_key, channel_id, deposit, 1);
-    let (paid, refunded) = client.close_cooperative(&channel_id, &deposit, &1, &sig);
-
-    assert_eq!(paid, deposit);
-    assert_eq!(refunded, 0);
-    assert_eq!(token.balance(&f.provider), deposit);
-    assert_eq!(token.balance(&f.contract_id), 0);
+    let sig_for_other = sign_with(&f.env, &other, &f.key, id, 100_000, 1);
+    assert!(f
+        .client()
+        .try_close_cooperative(&id, &100_000, &1, &sig_for_other)
+        .is_err());
 }
 
 #[test]
-#[should_panic]
-fn test_close_cooperative_rejects_invalid_signature() {
+fn partial_settle_then_close_pays_only_the_difference() {
     let f = setup();
-    let client = f.client();
-    let real_key = SigningKey::generate(&mut OsRng);
-    let attacker_key = SigningKey::generate(&mut OsRng);
-    let buyer_pubkey = BytesN::from_array(&f.env, &real_key.verifying_key().to_bytes());
+    let id = f.open(500_000, 1_000);
 
-    let deposit: i128 = 500_000;
-    let expiry = f.env.ledger().sequence() + 500;
-    let channel_id = client.open_channel_with_key(
-        &f.buyer,
-        &f.provider,
-        &f.token_id,
-        &deposit,
-        &expiry,
-        &buyer_pubkey,
-    );
+    let paid_now = f.client().settle(&id, &100_000, &1, &f.sign(id, 100_000, 1));
+    assert_eq!(paid_now, 100_000);
+    assert_eq!(f.token().balance(&f.provider), 100_000);
+    assert_eq!(f.client().get_channel(&id).status, ChannelStatus::Open);
 
-    // Forged signature produced by attacker's keypair must be rejected by Soroban host crypto.
-    let bad_sig = sign_voucher(&f.env, &client, &attacker_key, channel_id, 50_000, 1);
-    client.close_cooperative(&channel_id, &50_000, &1, &bad_sig);
+    // An older, lower commitment can't claw back or re-pay.
+    let lower = f.client().try_settle(&id, &50_000, &2, &f.sign(id, 50_000, 2));
+    assert_eq!(lower, Err(Ok(Error::AmountBelowWithdrawn)));
+    // A replayed nonce is rejected.
+    let replay = f.client().try_settle(&id, &150_000, &1, &f.sign(id, 150_000, 1));
+    assert_eq!(replay, Err(Ok(Error::InvalidNonce)));
+
+    let (total, refunded) = f
+        .client()
+        .close_cooperative(&id, &180_000, &5, &f.sign(id, 180_000, 5));
+    assert_eq!((total, refunded), (180_000, 320_000));
+    assert_eq!(f.token().balance(&f.provider), 180_000);
+    assert_eq!(f.token().balance(&f.buyer), MINTED - 180_000);
+    assert_eq!(f.token().balance(&f.contract_id), 0);
+
+    let again = f.client().try_close_cooperative(&id, &180_000, &6, &f.sign(id, 180_000, 6));
+    assert_eq!(again, Err(Ok(Error::ChannelNotOpen)));
 }
 
 #[test]
-fn test_close_cooperative_rejects_over_deposit_and_replay_close() {
+fn full_spend_leaves_no_refund_and_over_deposit_is_rejected() {
     let f = setup();
-    let client = f.client();
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let buyer_pubkey = BytesN::from_array(&f.env, &signing_key.verifying_key().to_bytes());
+    let id = f.open(100_000, 500);
 
-    let deposit: i128 = 200_000;
-    let expiry = f.env.ledger().sequence() + 500;
-    let channel_id = client.open_channel_with_key(
-        &f.buyer,
-        &f.provider,
-        &f.token_id,
-        &deposit,
-        &expiry,
-        &buyer_pubkey,
-    );
+    let over = f.client().try_close_cooperative(&id, &100_001, &1, &f.sign(id, 100_001, 1));
+    assert_eq!(over, Err(Ok(Error::AmountExceedsDeposit)));
 
-    let over_sig = sign_voucher(&f.env, &client, &signing_key, channel_id, 250_000, 1);
-    let err = client.try_close_cooperative(&channel_id, &250_000, &1, &over_sig);
-    assert_eq!(err, Err(Ok(Error::AmountExceedsDeposit)));
-
-    let zero_nonce_sig = sign_voucher(&f.env, &client, &signing_key, channel_id, 50_000, 0);
-    let err_nonce = client.try_close_cooperative(&channel_id, &50_000, &0, &zero_nonce_sig);
-    assert_eq!(err_nonce, Err(Ok(Error::InvalidNonce)));
-
-    let ok_sig = sign_voucher(&f.env, &client, &signing_key, channel_id, 50_000, 2);
-    client.close_cooperative(&channel_id, &50_000, &2, &ok_sig);
-
-    let replay = client.try_close_cooperative(&channel_id, &50_000, &2, &ok_sig);
-    assert_eq!(replay, Err(Ok(Error::ChannelNotOpen)));
+    let (paid, refunded) = f
+        .client()
+        .close_cooperative(&id, &100_000, &1, &f.sign(id, 100_000, 1));
+    assert_eq!((paid, refunded), (100_000, 0));
 }
 
 #[test]
-fn test_close_timeout_recovery_after_expiry() {
+fn top_up_raises_the_cap_for_long_sessions() {
     let f = setup();
-    let client = f.client();
-    let token = f.token();
-    let deposit: i128 = 750_000;
-    let expiry = f.env.ledger().sequence() + 100;
+    let id = f.open(100_000, 1_000);
 
-    let channel_id = client.open_channel(&f.buyer, &f.provider, &f.token_id, &deposit, &expiry);
+    assert_eq!(f.client().top_up(&id, &50_000), 150_000);
+    assert_eq!(f.token().balance(&f.contract_id), 150_000);
 
-    // Too early: must fail with ChannelNotExpired.
-    let early = client.try_close_timeout(&channel_id);
-    assert_eq!(early, Err(Ok(Error::ChannelNotExpired)));
-
-    // Advance ledger past expiry.
-    f.env.ledger().with_mut(|li| {
-        li.sequence_number = expiry;
-    });
-
-    let refunded = client.close_timeout(&channel_id);
-    assert_eq!(refunded, deposit);
-    assert_eq!(token.balance(&f.buyer), 1_000_000_000);
-    assert_eq!(token.balance(&f.contract_id), 0);
-    assert_eq!(client.get_channel(&channel_id).status, ChannelStatus::ClosedTimeout);
+    let (paid, refunded) = f
+        .client()
+        .close_cooperative(&id, &140_000, &1, &f.sign(id, 140_000, 1));
+    assert_eq!((paid, refunded), (140_000, 10_000));
 }
 
 #[test]
-fn test_asset_allowlist_supports_usdc_eurc_usdt0() {
+fn timeout_refunds_only_the_unredeemed_balance_after_expiry() {
+    let f = setup();
+    let id = f.open(750_000, 100);
+    f.client().settle(&id, &200_000, &1, &f.sign(id, 200_000, 1));
+
+    assert_eq!(f.client().try_close_timeout(&id), Err(Ok(Error::ChannelNotExpired)));
+
+    let expiry = f.client().get_channel(&id).expiry_ledger;
+    f.env.ledger().with_mut(|li| li.sequence_number = expiry);
+
+    // After expiry the provider can no longer redeem, and top-ups are refused.
+    let late = f.client().try_close_cooperative(&id, &300_000, &2, &f.sign(id, 300_000, 2));
+    assert_eq!(late, Err(Ok(Error::ChannelExpired)));
+    assert_eq!(f.client().try_top_up(&id, &1), Err(Ok(Error::ChannelExpired)));
+
+    // Permissionless: no auth needed to send funds back to the buyer.
+    f.env.set_auths(&[]);
+    assert_eq!(f.client().close_timeout(&id), 550_000);
+    assert_eq!(f.token().balance(&f.buyer), MINTED - 200_000);
+    assert_eq!(f.token().balance(&f.contract_id), 0);
+    assert_eq!(f.client().get_channel(&id).status, ChannelStatus::ClosedTimeout);
+}
+
+#[test]
+fn allowlist_is_fixed_at_deploy_and_admin_only() {
     let f = setup();
     let client = f.client();
-    let admin = Address::generate(&f.env);
-    let eurc = Address::generate(&f.env);
-    let usdt0 = Address::generate(&f.env);
     let unknown = Address::generate(&f.env);
 
-    client.init_assets(&admin, &f.token_id, &eurc, &usdt0);
+    assert_eq!(client.admin(), f.admin);
     assert!(client.is_token_allowed(&f.token_id));
-    assert!(client.is_token_allowed(&eurc));
-    assert!(client.is_token_allowed(&usdt0));
     assert!(!client.is_token_allowed(&unknown));
 
-    let err = client.try_open_channel(
-        &f.buyer,
-        &f.provider,
-        &unknown,
-        &100_000,
-        &(f.env.ledger().sequence() + 100),
+    let expiry = f.env.ledger().sequence() + 100;
+    let err = client.try_open_channel_with_key(
+        &f.buyer, &f.provider, &unknown, &100_000, &expiry, &f.pubkey(),
     );
     assert_eq!(err, Err(Ok(Error::TokenNotAllowed)));
+
+    // Only the admin can change the list.
+    f.env.set_auths(&[]);
+    assert!(client.try_set_token_allowed(&unknown, &true).is_err());
+}
+
+#[test]
+fn open_rejects_bad_inputs() {
+    let f = setup();
+    let c = f.client();
+    let now = f.env.ledger().sequence();
+    let pk = f.pubkey();
+    assert_eq!(
+        c.try_open_channel_with_key(&f.buyer, &f.buyer, &f.token_id, &1, &(now + 10), &pk),
+        Err(Ok(Error::SameParty))
+    );
+    assert_eq!(
+        c.try_open_channel_with_key(&f.buyer, &f.provider, &f.token_id, &0, &(now + 10), &pk),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_open_channel_with_key(&f.buyer, &f.provider, &f.token_id, &1, &now, &pk),
+        Err(Ok(Error::InvalidExpiry))
+    );
 }

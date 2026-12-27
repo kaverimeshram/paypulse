@@ -80,6 +80,8 @@ export interface ChannelState {
   explorerUrl: string | null;
   receiptDigest: string | null;
   createdAt: string;
+  /** Bearer token for this channel; only present in the open response. */
+  accessToken?: string;
 }
 
 export interface SettlementReceipt {

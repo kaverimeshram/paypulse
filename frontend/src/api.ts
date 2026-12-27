@@ -153,17 +153,23 @@ export async function openSandboxChannel(params: {
   return data.channel;
 }
 
-export function buildStreamUrl(params: {
+function authJson(accessToken: string): Record<string, string> {
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` };
+}
+
+/** Opens the metered SSE stream. The prompt goes in the body, never the URL. */
+export async function openStream(params: {
   channelId: string;
   prompt: string;
-  asset: AssetSymbol;
-}): string {
-  const qs = new URLSearchParams({
-    channelId: params.channelId,
-    prompt: params.prompt,
-    asset: params.asset,
+  accessToken: string;
+  signal: AbortSignal;
+}): Promise<Response> {
+  return fetch(apiUrl('/api/stream'), {
+    method: 'POST',
+    headers: { ...authJson(params.accessToken), Accept: 'text/event-stream' },
+    body: JSON.stringify({ channelId: params.channelId, prompt: params.prompt }),
+    signal: params.signal,
   });
-  return apiUrl(`/api/stream?${qs.toString()}`);
 }
 
 export async function submitClientVoucher(params: {
@@ -202,14 +208,14 @@ export async function fetchVoucherChallenge(channelId: string): Promise<{
   }>;
 }
 
-export async function stopChannel(channelId: string): Promise<{
+export async function stopChannel(channelId: string, accessToken: string): Promise<{
   stopped: boolean;
   frozenVoucher: SignedVoucher | null;
   channel: ChannelState;
 }> {
   const res = await fetch(apiUrl('/api/channel/stop'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authJson(accessToken),
     body: JSON.stringify({ channelId }),
   });
   if (!res.ok) {
@@ -229,6 +235,7 @@ export async function stopChannel(channelId: string): Promise<{
 
 export async function settleChannel(params: {
   channelId: string;
+  accessToken: string;
   finalClientVoucher?: {
     nonce: number;
     amountStroops: string;
@@ -239,10 +246,11 @@ export async function settleChannel(params: {
   receipt: SettlementReceipt;
   channel: ChannelState;
 }> {
+  const { accessToken, ...body } = params;
   const res = await fetch(apiUrl('/api/channel/settle'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    headers: authJson(accessToken),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     throw await parseErrorResponse(res, 'Settlement failed');

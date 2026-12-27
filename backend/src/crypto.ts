@@ -1,14 +1,18 @@
 import crypto from 'node:crypto';
+import { Address } from '@stellar/stellar-sdk';
 
 /**
- * Exact 75-byte canonical voucher message shared with `contracts/paypulse-channel/src/lib.rs`:
- *   "PAYPULSE_V1" (11 bytes ASCII)
+ * Exact 115-byte commitment payload shared with `contracts/paypulse-channel/src/lib.rs`
+ * (`build_voucher_message`) and `frontend/src/lib/paypulseClient.ts`:
+ *   "PAYPULSE_V2" (11 bytes ASCII)
  *   || network_id (32 bytes = SHA-256(STELLAR_NETWORK_PASSPHRASE))
+ *   || contract address as ScVal XDR (40 bytes, binds the commitment to one deployment)
  *   || channel_id (u64 big-endian, 8 bytes)
- *   || final_amount (i128 big-endian, 16 bytes, in 7-decimal stroops)
+ *   || cumulative_amount (i128 big-endian, 16 bytes, in 7-decimal stroops)
  *   || nonce (u64 big-endian, 8 bytes)
  */
-const VOUCHER_DOMAIN_PREFIX = Buffer.from('PAYPULSE_V1', 'ascii');
+const VOUCHER_DOMAIN_PREFIX = Buffer.from('PAYPULSE_V2', 'ascii');
+export const VOUCHER_MESSAGE_LENGTH = 115;
 export const STELLAR_TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015';
 
 // ASN.1 DER prefixes for raw 32-byte Ed25519 keys (RFC 8410).
@@ -68,6 +72,7 @@ function encodeI128BigEndian(value: bigint): Buffer {
 
 export function buildVoucherMessage(params: {
   networkId: Buffer;
+  contractId: string;
   onChainChannelId: bigint;
   amountStroops: bigint;
   nonce: bigint;
@@ -90,16 +95,19 @@ export function buildVoucherMessage(params: {
   const nonceBuf = Buffer.alloc(8);
   nonceBuf.writeBigUInt64BE(params.nonce);
 
+  const contractXdr = Buffer.from(new Address(params.contractId).toScVal().toXDR());
+
   const payload = Buffer.concat([
     VOUCHER_DOMAIN_PREFIX,
     params.networkId,
+    contractXdr,
     channelIdBuf,
     amountBuf,
     nonceBuf,
   ]);
 
-  if (payload.length !== 75) {
-    throw new Error(`Expected 75-byte canonical voucher payload, got ${payload.length}`);
+  if (payload.length !== VOUCHER_MESSAGE_LENGTH) {
+    throw new Error(`Expected ${VOUCHER_MESSAGE_LENGTH}-byte voucher payload, got ${payload.length}`);
   }
   return payload;
 }

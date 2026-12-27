@@ -16,7 +16,12 @@ import { fileURLToPath } from 'node:url';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const backendRequire = createRequire(path.resolve(currentDir, '../backend/package.json'));
-const { Keypair, TransactionBuilder } = backendRequire('@stellar/stellar-sdk') as typeof import('@stellar/stellar-sdk');
+const { Keypair } = backendRequire('@stellar/stellar-sdk') as typeof import('@stellar/stellar-sdk');
+import {
+  SpendGuard,
+  TESTNET_SAC,
+  assertOpenTransaction,
+} from '../frontend/src/lib/paypulseClient.js';
 
 interface CliOptions {
   url: string;
@@ -25,6 +30,7 @@ interface CliOptions {
   prompt: string;
   maxTokens: number | null;
   buyerSecret: string | null;
+  contractId: string | null;
   fund: boolean;
   sandbox: boolean;
   json: boolean;
@@ -38,6 +44,7 @@ function parseArgs(argv: string[]): CliOptions {
     prompt: 'Explain how autonomous AI agents use PayPulse over Stellar payment channels.',
     maxTokens: null,
     buyerSecret: process.env.PAYPULSE_BUYER_SECRET?.trim() || null,
+    contractId: process.env.PAYPULSE_CONTRACT_ID?.trim() || null,
     fund: true,
     sandbox: false,
     json: false,
@@ -99,6 +106,12 @@ function parseArgs(argv: string[]): CliOptions {
           i += 1;
         }
         break;
+      case '--contract':
+        if (next) {
+          opts.contractId = next.trim();
+          i += 1;
+        }
+        break;
       case '--no-fund':
         opts.fund = false;
         break;
@@ -122,6 +135,7 @@ Options:
   --prompt <text>         Prompt to stream from the inference proxy
   --max-tokens <n>        Trigger circuit breaker stop after n chunks
   --buyer-secret <S...>   Optional existing Stellar Testnet secret key (otherwise ephemeral)
+  --contract <C...>       Pin the PayPulse contract ID (else taken from the server and printed)
   --no-fund               Skip automatic Friendbot funding on fresh XLM keypairs
   --sandbox               Force off-chain sandbox simulation
   --json                  Emit final result as JSON for agent pipelines
@@ -139,6 +153,7 @@ interface HealthResponse {
   mode: 'testnet-live' | 'testnet-sandbox';
   networkPassphrase: string;
   contractId: string;
+  providerAddress: string;
   llmSource: 'upstream' | 'simulator';
   llmModel: string;
 }
@@ -155,6 +170,9 @@ interface OpenedChannel {
   nonCustodial: boolean;
   openTxHash: string | null;
   openExplorerUrl: string | null;
+  depositStroops: string;
+  contractId: string;
+  accessToken: string;
 }
 
 interface VoucherEvent {
@@ -198,8 +216,8 @@ function generateVoucherKeypair() {
   return { publicKeyHex, privateKey };
 }
 
-function signHexPayload(privateKey: crypto.KeyObject, messageHex: string): string {
-  return crypto.sign(null, Buffer.from(messageHex, 'hex'), privateKey).toString('hex');
+function signBytes(privateKey: crypto.KeyObject, message: Uint8Array): string {
+  return crypto.sign(null, Buffer.from(message), privateKey).toString('hex');
 }
 
 async function run(): Promise<void> {
@@ -214,6 +232,16 @@ async function run(): Promise<void> {
   }
   const health = (await healthRes.json()) as HealthResponse;
 
+  // Pin everything the buyer relies on before talking money with the server.
+  const contractId = opts.contractId ?? health.contractId;
+  const providerAddress = health.providerAddress;
+  const assetsRes = await fetch(`${opts.url}/api/assets`);
+  const quoted = ((await assetsRes.json()) as { assets: Array<{ symbol: string; pricePerTokenStroops: string }> }).assets.find(
+    (a) => a.symbol === opts.asset,
+  );
+  if (!quoted) throw new Error(`Server does not quote ${opts.asset}.`);
+  const pricePerChunkStroops = BigInt(quoted.pricePerTokenStroops);
+
   const buyerStellarKp = opts.buyerSecret
     ? Keypair.fromSecret(opts.buyerSecret)
     : Keypair.random();
@@ -225,6 +253,8 @@ async function run(): Promise<void> {
   );
   log(`   Buyer Account : ${buyerStellarKp.publicKey()}`);
   log(`   Voucher Key   : ${voucherKp.publicKeyHex.slice(0, 16)}… (kept locally)`);
+  log(`   Contract      : ${contractId}${opts.contractId ? ' (pinned)' : ' (from server; pin with --contract)'}`);
+  log(`   Quoted price  : ${pricePerChunkStroops} stroops per chunk, cap ${opts.deposit} ${opts.asset}`);
 
   let channel: OpenedChannel;
 
@@ -261,8 +291,19 @@ async function run(): Promise<void> {
       networkPassphrase: string;
     };
 
-    const tx = TransactionBuilder.fromXDR(prepared.unsignedXdr, prepared.networkPassphrase);
+    // Refuse to sign unless the transaction does exactly what we asked for.
+    const tx = assertOpenTransaction({
+      unsignedXdr: prepared.unsignedXdr,
+      networkPassphrase: health.networkPassphrase,
+      contractId,
+      buyerAddress: buyerStellarKp.publicKey(),
+      providerAddress,
+      tokenAddress: TESTNET_SAC[opts.asset],
+      depositStroops: BigInt(Math.round(opts.deposit * 10_000_000)),
+      voucherPublicKeyHex: voucherKp.publicKeyHex,
+    });
     tx.sign(buyerStellarKp);
+    log('   Open transaction checked locally (contract, args, fee, authorizations).');
 
     log('   Submitting client-signed escrow transaction to Stellar Testnet...');
     const submitRes = await fetch(`${opts.url}/api/channel/submit-open`, {
@@ -301,16 +342,27 @@ async function run(): Promise<void> {
   }
   log(`   Expiry Ledger : #${channel.expiryLedger}\n`);
 
-  // 2. Stream tokens via SSE & locally sign rolling PAYPULSE_V1 vouchers on backpressure prompts
-  const qs = new URLSearchParams({
-    channelId: channel.channelId,
-    prompt: opts.prompt,
-    asset: opts.asset,
+  if (channel.contractId !== contractId) {
+    throw new Error(`Server registered the channel on ${channel.contractId}, expected ${contractId}.`);
+  }
+  const guard = new SpendGuard({
+    networkPassphrase: health.networkPassphrase,
+    contractId,
+    onChainChannelId: BigInt(channel.onChainChannelId),
+    depositStroops: BigInt(channel.depositStroops),
+    pricePerChunkStroops,
   });
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${channel.accessToken}`,
+  };
 
+  // 2. Stream over SSE; sign each commitment locally only after checking it against chunks received.
   const controller = new AbortController();
-  const streamRes = await fetch(`${opts.url}/api/stream?${qs.toString()}`, {
-    headers: { Accept: 'text/event-stream' },
+  const streamRes = await fetch(`${opts.url}/api/stream`, {
+    method: 'POST',
+    headers: { ...authHeaders, Accept: 'text/event-stream' },
+    body: JSON.stringify({ channelId: channel.channelId, prompt: opts.prompt }),
     signal: controller.signal,
   });
   if (!streamRes.ok || !streamRes.body) {
@@ -332,7 +384,8 @@ async function run(): Promise<void> {
     messageHex: string;
     tokenCount: number;
   }) => {
-    const signatureHex = signHexPayload(voucherKp.privateKey, challenge.messageHex);
+    const approved = guard.approve(challenge); // throws if the server over-asks
+    const signatureHex = signBytes(voucherKp.privateKey, approved.message);
     const vRes = await fetch(`${opts.url}/api/channel/voucher`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -374,6 +427,7 @@ async function run(): Promise<void> {
     if (eventName === 'token') {
       const token = String(data.token ?? '');
       lastTokenCount = Number(data.tokenCount ?? lastTokenCount);
+      guard.noteChunk();
       output += token;
       if (!opts.json) process.stdout.write(token);
 
@@ -425,7 +479,7 @@ async function run(): Promise<void> {
     log(`🛑 Circuit breaker triggered at ${lastTokenCount} chunks. Calling POST /api/channel/stop...`);
     await fetch(`${opts.url}/api/channel/stop`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ channelId: channel.channelId }),
     });
   }
@@ -449,10 +503,11 @@ async function run(): Promise<void> {
       BigInt(challenge.amountStroops) > lastSignedAmount ||
       challenge.tokenCount > lastAcked
     ) {
+      const approved = guard.approve(challenge);
       finalClientVoucher = {
-        nonce: challenge.nextNonce,
-        amountStroops: challenge.amountStroops,
-        signatureHex: signHexPayload(voucherKp.privateKey, challenge.messageHex),
+        nonce: approved.nonce,
+        amountStroops: approved.amount.toString(),
+        signatureHex: signBytes(voucherKp.privateKey, approved.message),
         tokenCount: challenge.tokenCount,
       };
     }
@@ -461,7 +516,7 @@ async function run(): Promise<void> {
   log('🔁 Settling channel in 1 atomic transaction...');
   const settleRes = await fetch(`${opts.url}/api/channel/settle`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders,
     body: JSON.stringify({
       channelId: channel.channelId,
       finalClientVoucher,

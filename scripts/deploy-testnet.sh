@@ -7,7 +7,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CONTRACT_MANIFEST="${REPO_ROOT}/contracts/paypulse-channel/Cargo.toml"
-WASM_PATH="${REPO_ROOT}/target/wasm32-unknown-unknown/release/paypulse_channel.wasm"
+WASM_PATH="${REPO_ROOT}/target/wasm32v1-none/release/paypulse_channel.wasm"
+XLM_SAC="${XLM_SAC_ADDRESS:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}"
+USDC_SAC="${USDC_SAC_ADDRESS:-CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA}"
 KEY_ALIAS="${PAYPULSE_DEPLOYER_KEY:-paypulse-deployer}"
 BUYER_KEY_ALIAS="${PAYPULSE_BUYER_KEY:-paypulse-buyer}"
 NETWORK="testnet"
@@ -32,10 +34,7 @@ if [[ ! -f "${WASM_PATH}" ]]; then
     echo "ERROR: 'cargo' is required to build the Soroban contract WASM." >&2
     exit 1
   fi
-  cargo build \
-    --manifest-path "${CONTRACT_MANIFEST}" \
-    --target wasm32-unknown-unknown \
-    --release
+  stellar contract build --manifest-path "${CONTRACT_MANIFEST}"
 fi
 
 if [[ ! -f "${WASM_PATH}" ]]; then
@@ -73,7 +72,12 @@ echo "==> Deploying paypulse_channel.wasm to Stellar Testnet..."
 CONTRACT_ID="$(stellar contract deploy \
   --wasm "${WASM_PATH}" \
   --source "${KEY_ALIAS}" \
-  --network "${NETWORK}" | tail -n 1 | tr -d '[:space:]')"
+  --network "${NETWORK}" \
+  -- \
+  --admin "${PROVIDER_PUBLIC_KEY}" \
+  --allowed_tokens "[\"${XLM_SAC}\",\"${USDC_SAC}\"]" | tail -n 1 | tr -d '[:space:]')"
+# The constructor sets the admin and the XLM + USDC allowlist in the deploy transaction,
+# so nobody can front-run initialization.
 
 if [[ -z "${CONTRACT_ID}" || ! "${CONTRACT_ID}" =~ ^C[A-Z2-7]{55}$ ]]; then
   echo "ERROR: Unexpected CONTRACT_ID returned from stellar contract deploy: '${CONTRACT_ID}'" >&2

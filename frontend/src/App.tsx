@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
-  buildStreamUrl,
   fetchAssets,
   fetchHealth,
   fetchVoucherChallenge,
   fundViaFriendbot,
   openSandboxChannel,
+  openStream,
   prepareOpenChannel,
   settleChannel,
   stopChannel,
@@ -35,6 +35,13 @@ import {
   signVoucherMessageHex,
   type ClientWalletSession,
 } from './wallet';
+import { SpendGuard, TESTNET_SAC, assertOpenTransaction, bytesToHex } from './lib/paypulseClient';
+
+/** Contract the buyer trusts. Pin it at build time; otherwise the server's value is used. */
+function pinnedContractId(health: HealthInfo): string {
+  const pinned = (import.meta.env.VITE_PAYPULSE_CONTRACT_ID ?? '').trim();
+  return pinned || health.contractId;
+}
 
 const DEFAULT_PROMPT =
   'Explain how PayPulse reconciles streamed AI chunks, client-signed vouchers, and Soroban settlement.';
@@ -72,6 +79,9 @@ export function App() {
   );
 
   const streamAbortRef = useRef<AbortController | null>(null);
+  // Buyer-side state the server never sees: channel bearer token and spend guard.
+  const accessTokenRef = useRef<string | null>(null);
+  const guardRef = useRef<SpendGuard | null>(null);
 
   const loadMeta = useCallback(async () => {
     setBackendStatus('checking');
@@ -227,6 +237,18 @@ export function App() {
             buyerAddress: activeWallet.buyerAddress,
             buyerPublicKeyHex: activeWallet.voucherPublicKeyHex,
           });
+          if (!health) throw new Error('Server health unknown; refusing to sign.');
+          // Refuse to sign unless the transaction does exactly what the buyer asked for.
+          assertOpenTransaction({
+            unsignedXdr: prepared.unsignedXdr,
+            networkPassphrase: health.networkPassphrase,
+            contractId: pinnedContractId(health),
+            buyerAddress: activeWallet.buyerAddress,
+            providerAddress: health.providerAddress,
+            tokenAddress: TESTNET_SAC[selectedAsset],
+            depositStroops: BigInt(Math.round(depositAmount * 10_000_000)),
+            voucherPublicKeyHex: activeWallet.voucherPublicKeyHex,
+          });
           const signedXdr = signTransactionXdr(
             prepared.unsignedXdr,
             prepared.networkPassphrase,
@@ -245,6 +267,17 @@ export function App() {
           });
         }
 
+        if (!activeChannel.accessToken) throw new Error('Server did not return a channel access token.');
+        accessTokenRef.current = activeChannel.accessToken;
+        const quotedPrice = assets.find((a) => a.symbol === activeChannel!.asset)?.pricePerTokenStroops;
+        if (!quotedPrice || !health) throw new Error('No price quote for this asset; refusing to stream.');
+        guardRef.current = new SpendGuard({
+          networkPassphrase: health.networkPassphrase,
+          contractId: activeChannel.contractId,
+          onChainChannelId: BigInt(activeChannel.onChainChannelId),
+          depositStroops: BigInt(activeChannel.depositStroops),
+          pricePerChunkStroops: BigInt(quotedPrice),
+        });
         setChannel(activeChannel);
         setOutputText('');
         setTokenCount(0);
@@ -265,14 +298,14 @@ export function App() {
       setStatus('streaming');
       setAnnouncement('Streaming metered AI response.');
 
-      const url = buildStreamUrl({
+      const accessToken = accessTokenRef.current;
+      const guard = guardRef.current;
+      if (!accessToken || !guard) throw new Error('Open a new channel to stream.');
+
+      const res = await openStream({
         channelId: activeChannel.channelId,
         prompt: prompt.trim() || DEFAULT_PROMPT,
-        asset: activeChannel.asset,
-      });
-
-      const res = await fetch(url, {
-        headers: { Accept: 'text/event-stream' },
+        accessToken,
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
@@ -295,6 +328,7 @@ export function App() {
         const data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
 
         if (eventName === 'token') {
+          guard.noteChunk();
           setOutputText((prev) => prev + String(data.token ?? ''));
           setTokenCount(Number(data.tokenCount ?? 0));
           setElapsedSeconds(Number(data.elapsedSeconds ?? 0));
@@ -309,11 +343,13 @@ export function App() {
             messageHex: string;
             tokenCount: number;
           };
-          const signatureHex = signVoucherMessageHex(req.messageHex, activeWallet.voucherKeypair);
+          // Throws (nothing is signed) if the server asks for more than was received.
+          const approved = guard.approve(req);
+          const signatureHex = signVoucherMessageHex(bytesToHex(approved.message), activeWallet.voucherKeypair);
           const ack = await submitClientVoucher({
             channelId: activeChannel!.channelId,
-            nonce: req.nextNonce,
-            amountStroops: req.amountStroops,
+            nonce: approved.nonce,
+            amountStroops: approved.amount.toString(),
             signatureHex,
             tokenCount: req.tokenCount,
           });
@@ -393,7 +429,8 @@ export function App() {
     if (!channel) return;
     setError(null);
     try {
-      const result = await stopChannel(channel.channelId);
+      if (!accessTokenRef.current) throw new Error('Missing channel access token.');
+      const result = await stopChannel(channel.channelId, accessTokenRef.current);
       setChannel(result.channel);
       setVouchers(result.channel.vouchers);
       setSpentAmount(result.channel.spentAmount);
@@ -427,16 +464,20 @@ export function App() {
           BigInt(challenge.amountStroops) > lastSignedAmount ||
           challenge.tokenCount > (channel.acknowledgedTokens ?? 0);
         if (needsFinalSign) {
+          if (!guardRef.current) throw new Error('Spend guard missing; open a new channel.');
+          const approved = guardRef.current.approve(challenge);
           finalClientVoucher = {
-            nonce: challenge.nextNonce,
-            amountStroops: challenge.amountStroops,
-            signatureHex: signVoucherMessageHex(challenge.messageHex, wallet.voucherKeypair),
+            nonce: approved.nonce,
+            amountStroops: approved.amount.toString(),
+            signatureHex: signVoucherMessageHex(bytesToHex(approved.message), wallet.voucherKeypair),
             tokenCount: challenge.tokenCount,
           };
         }
       }
 
+      if (!accessTokenRef.current) throw new Error('Missing channel access token.');
       const result = await settleChannel({
+        accessToken: accessTokenRef.current,
         channelId: channel.channelId,
         finalClientVoucher,
       });

@@ -29,9 +29,36 @@ app.use(
   cors({
     origin: CORS_ORIGIN === '*' ? true : CORS_ORIGIN.split(',').map((s) => s.trim()),
     methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-PayPulse-Token', 'X-PayPulse-Channel-Id'],
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: '64kb' }));
+
+const MAX_PROMPT_CHARS = 4_000;
+
+/** Reads the channel opener's bearer token from `Authorization: Bearer` or `X-PayPulse-Token`. */
+function readAccessToken(req: Request): string | null {
+  const auth = req.header('Authorization') ?? '';
+  const match = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+  if (match) return match[1];
+  const alt = req.header('X-PayPulse-Token');
+  return alt ? alt.trim() : null;
+}
+
+/** Rejects the request unless it carries the access token issued when the channel was opened. */
+function requireChannelAccess(req: Request, res: Response, channelId: string): boolean {
+  if (!store.getChannel(channelId)) {
+    res.status(404).json({ error: `Channel "${channelId}" not found` });
+    return false;
+  }
+  if (!store.hasAccess(channelId, readAccessToken(req))) {
+    res.status(401).json({
+      error: 'Missing or invalid channel access token. Send the accessToken returned at open as "Authorization: Bearer <token>".',
+    });
+    return false;
+  }
+  return true;
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0 || signal.aborted) return Promise.resolve();
@@ -270,23 +297,25 @@ app.post('/api/channel/voucher', (req: Request, res: Response) => {
  * `VOUCHER_INTERVAL_TOKENS` chunks and pauses until the client posts a valid
  * Ed25519 signature to `POST /api/channel/voucher`.
  */
-app.get('/api/stream', async (req: Request, res: Response) => {
-  const channelId = String(req.query.channelId ?? '').trim();
-  const prompt = String(
-    req.query.prompt ?? 'Explain how PayPulse streaming micropayments work on Stellar Soroban.',
-  ).trim();
-  const requestedAsset = String(req.query.asset ?? 'XLM').toUpperCase();
+const StreamSchema = z.object({
+  channelId: z.string().min(1).max(128),
+  prompt: z
+    .string()
+    .max(MAX_PROMPT_CHARS)
+    .default('Explain how PayPulse streaming micropayments work on Stellar Soroban.'),
+});
 
-  if (!channelId) {
-    res.status(400).json({ error: 'Missing required query parameter: channelId' });
+app.post('/api/stream', async (req: Request, res: Response) => {
+  const parsed = StreamSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid stream request', details: parsed.error.flatten() });
     return;
   }
+  const channelId = parsed.data.channelId.trim();
+  const prompt = parsed.data.prompt.trim() || 'Explain how PayPulse streaming micropayments work on Stellar Soroban.';
+  if (!requireChannelAccess(req, res, channelId)) return;
 
-  const existing = store.getChannel(channelId);
-  if (!existing) {
-    res.status(404).json({ error: `Channel "${channelId}" not found. Open a channel first.` });
-    return;
-  }
+  const existing = store.getChannel(channelId)!;
   if (existing.status === 'settled' || existing.status === 'timeout') {
     res.status(409).json({ error: `Channel "${channelId}" is already ${existing.status}.` });
     return;
@@ -309,18 +338,18 @@ app.get('/api/stream', async (req: Request, res: Response) => {
     return;
   }
 
+  // Listen on the response: for POST requests `req` emits 'close' as soon as the body is read.
   const onClientClose = () => {
-    if (!abortController.signal.aborted) {
+    if (!res.writableFinished && !abortController.signal.aborted) {
       abortController.abort('client-disconnected');
     }
   };
-  req.on('close', onClientClose);
+  res.on('close', onClientClose);
 
   sendSseEvent(res, 'meta', {
     channelId: existing.channelId,
     onChainChannelId: existing.onChainChannelId,
     asset: existing.asset,
-    requestedAsset,
     pricePerToken: existing.pricePerToken,
     voucherIntervalTokens: VOUCHER_INTERVAL_TOKENS,
     depositAmount: existing.depositAmount,
@@ -408,7 +437,7 @@ app.get('/api/stream', async (req: Request, res: Response) => {
       stopReason = 'aborted';
     }
   } finally {
-    req.off('close', onClientClose);
+    res.off('close', onClientClose);
     const { state, finalVoucher } = store.finishStream(channelId, stopReason);
 
     if (finalVoucher && stopReason !== 'aborted') {
@@ -444,8 +473,9 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
   const channelId = headerChannelId || bodyChannelId;
   const channel = channelId ? store.getChannel(channelId) : null;
+  const authorized = Boolean(channel) && store.hasAccess(channelId, readAccessToken(req));
 
-  if (!channel || channel.status === 'settled' || channel.status === 'timeout') {
+  if (!channel || !authorized || channel.status === 'settled' || channel.status === 'timeout') {
     res
       .status(402)
       .set(
@@ -456,7 +486,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
         error: {
           code: 'payment_required',
           message:
-            'Active PayPulse Stellar payment channel required (custom PayPulse 402 flow, not @stellar/mpp). Open a channel via /api/channel/prepare-open + /api/channel/submit-open and pass X-PayPulse-Channel-Id.',
+            'An open PayPulse channel is required. Open one via /api/channel/prepare-open + /api/channel/submit-open, then send X-PayPulse-Channel-Id plus "Authorization: Bearer <accessToken>".',
         },
         payment: {
           protocol: 'paypulse-v1-custom-402',
@@ -475,7 +505,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
             prepareOpen: '/api/channel/prepare-open',
             submitOpen: '/api/channel/submit-open',
             submitVoucher: '/api/channel/voucher',
-            stream: '/api/stream',
+            stream: 'POST /api/stream',
             settle: '/api/channel/settle',
           },
         },
@@ -487,7 +517,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
   const lastUser = [...messages]
     .reverse()
     .find((m) => m && m.role === 'user' && typeof m.content === 'string');
-  const prompt = String(lastUser?.content ?? 'Summarize PayPulse channel settlement.');
+  const prompt = String(lastUser?.content ?? 'Summarize PayPulse channel settlement.').slice(0, MAX_PROMPT_CHARS);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -503,8 +533,8 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  req.on('close', () => {
-    if (!abortController.signal.aborted) abortController.abort('client-disconnected');
+  res.on('close', () => {
+    if (!res.writableFinished && !abortController.signal.aborted) abortController.abort('client-disconnected');
   });
 
   let stopReason: 'completed' | 'aborted' | 'exhausted' | 'voucher-timeout' = 'completed';
@@ -579,6 +609,7 @@ app.post('/api/channel/stop', (req: Request, res: Response) => {
     return;
   }
 
+  if (!requireChannelAccess(req, res, parsed.data.channelId)) return;
   try {
     const result = store.stopChannel(parsed.data.channelId);
     res.json({
@@ -612,6 +643,7 @@ app.post('/api/channel/settle', async (req: Request, res: Response) => {
     return;
   }
 
+  if (!requireChannelAccess(req, res, parsed.data.channelId)) return;
   try {
     const receipt = await store.settleChannel(
       parsed.data.channelId,
@@ -636,6 +668,7 @@ app.post('/api/channel/timeout', async (req: Request, res: Response) => {
     return;
   }
 
+  if (!requireChannelAccess(req, res, parsed.data.channelId)) return;
   try {
     const result = await store.timeoutChannel(parsed.data.channelId);
     res.json({ ok: true, ...result });
