@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "PayPulse — Pay-per-token streaming micropayments for AI inference over MPP channels on Stellar Soroban",
+  "description": "PayPulse \u2014 Pay-per-token streaming micropayments for AI inference over MPP channels on Stellar Soroban",
   "scripts": {
     "start": "npm --prefix frontend run build && npm --prefix backend run build && npm --prefix backend start",
     "dev": "node scripts/dev.mjs",
@@ -14,6 +14,8 @@
     "build": "npm run build:backend && npm run build:frontend",
     "test:backend": "npm --prefix backend test",
     "test:contract": "cargo test --manifest-path contracts/paypulse-channel/Cargo.toml",
-    "cli": "npm --prefix backend exec tsx ../cli/paypulse-cli.ts"
+    "cli": "npm --prefix backend exec tsx ../cli/paypulse-cli.ts",
+    "mcp": "npm --prefix backend exec tsx ../cli/paypulse-mcp.ts",
+    "proxy": "npm --prefix backend exec tsx ../cli/paypulse-proxy.ts"
   }
 }

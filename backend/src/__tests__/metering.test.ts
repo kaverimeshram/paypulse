@@ -549,3 +549,25 @@ describe('Stellar Mode Detection & Sandbox Fallback', () => {
     }
   });
 });
+
+describe('agent drop-in (MCP server and OpenAI-compatible proxy)', () => {
+  it('flattens chat messages into one prompt that keeps the latest turns within the limit', async () => {
+    const { flattenMessages } = await import('../../../cli/agentClient.js');
+    assert.equal(flattenMessages([{ role: 'user', content: 'Hi there' }]), 'Hi there');
+    assert.equal(
+      flattenMessages([
+        { role: 'system', content: 'Be brief.' },
+        { role: 'user', content: [{ type: 'text', text: 'Two colors?' }] },
+      ]),
+      'system: Be brief.\nuser: Two colors?',
+    );
+    const long = flattenMessages([
+      { role: 'user', content: 'x'.repeat(3000) },
+      { role: 'assistant', content: 'y'.repeat(3000) },
+      { role: 'user', content: 'latest question' },
+    ]);
+    assert.ok(long.length <= 4000);
+    assert.ok(long.endsWith('user: latest question'));
+    assert.ok(!long.includes('x'));
+  });
+});

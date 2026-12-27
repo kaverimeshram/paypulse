@@ -1,13 +1,79 @@
 import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
+import {
+  getNetworkDetails as freighterNetwork,
+  isConnected as freighterIsConnected,
+  requestAccess as freighterRequestAccess,
+  signTransaction as freighterSignTransaction,
+} from '@stellar/freighter-api';
 
 const STORAGE_KEY = 'paypulse_testnet_buyer_secret_v1';
 
+export type WalletKind = 'session' | 'custom' | 'freighter';
+
 export interface ClientWalletSession {
-  stellarKeypair: Keypair;
+  kind: WalletKind;
+  /** Null for Freighter: the account key stays in the extension. */
+  stellarKeypair: Keypair | null;
+  /** Ed25519 key that signs commitments mid-stream. Always local, fresh per channel. */
   voucherKeypair: Keypair;
   buyerAddress: string;
   voucherPublicKeyHex: string;
   isCustomSecret: boolean;
+}
+
+function freshVoucherKey() {
+  const voucherKeypair = Keypair.random();
+  return { voucherKeypair, voucherPublicKeyHex: bytesToHex(voucherKeypair.rawPublicKey()) };
+}
+
+/** Same account, new commitment key: used for every new channel. */
+export function withFreshVoucherKey(wallet: ClientWalletSession): ClientWalletSession {
+  return { ...wallet, ...freshVoucherKey() };
+}
+
+/**
+ * Connects Freighter. The account (and its funds) stays in the extension, which signs only the
+ * channel-open transaction. Commitments are signed by a local session key whose public half is
+ * locked into the channel, so Freighter is not prompted once per 5 chunks.
+ */
+export async function connectFreighter(expectedPassphrase: string): Promise<ClientWalletSession> {
+  const conn = await freighterIsConnected();
+  if (conn.error || !conn.isConnected) {
+    throw new Error('Freighter is not installed. Get it at freighter.app, or use the session key.');
+  }
+  const access = await freighterRequestAccess();
+  if (access.error || !access.address) {
+    throw new Error(`Freighter did not share an account: ${access.error?.message ?? 'request declined'}.`);
+  }
+  const net = await freighterNetwork();
+  if (net.error || net.networkPassphrase !== expectedPassphrase) {
+    throw new Error(`Switch Freighter to Testnet (it is on ${net.network || 'another network'}).`);
+  }
+  return {
+    kind: 'freighter',
+    stellarKeypair: null,
+    buyerAddress: access.address,
+    isCustomSecret: false,
+    ...freshVoucherKey(),
+  };
+}
+
+/** Signs the (already checked) open transaction with the session key or Freighter. */
+export async function signOpenTransaction(
+  wallet: ClientWalletSession,
+  unsignedXdr: string,
+  networkPassphrase: string,
+): Promise<string> {
+  if (wallet.stellarKeypair) return signTransactionXdr(unsignedXdr, networkPassphrase, wallet.stellarKeypair);
+  const out = await freighterSignTransaction(unsignedXdr, { networkPassphrase, address: wallet.buyerAddress });
+  if (out.error || !out.signedTxXdr) {
+    throw new Error(`Freighter did not sign: ${out.error?.message ?? 'request declined'}.`);
+  }
+  // The wallet must sign the exact transaction we checked, not a changed one.
+  const checked = bytesToHex(TransactionBuilder.fromXDR(unsignedXdr, networkPassphrase).hash());
+  const signed = bytesToHex(TransactionBuilder.fromXDR(out.signedTxXdr, networkPassphrase).hash());
+  if (checked !== signed) throw new Error('Freighter returned a different transaction than the one checked; not submitting.');
+  return out.signedTxXdr;
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -55,13 +121,12 @@ export function loadOrCreateClientWallet(overrideSecret?: string): ClientWalletS
   }
 
   // Fresh ephemeral Ed25519 voucher signing key kept strictly in browser memory.
-  const voucherKeypair = Keypair.random();
   return {
+    kind: isCustomSecret ? 'custom' : 'session',
     stellarKeypair,
-    voucherKeypair,
     buyerAddress: stellarKeypair.publicKey(),
-    voucherPublicKeyHex: bytesToHex(voucherKeypair.rawPublicKey()),
     isCustomSecret,
+    ...freshVoucherKey(),
   };
 }
 

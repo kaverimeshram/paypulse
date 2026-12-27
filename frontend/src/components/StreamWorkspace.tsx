@@ -39,6 +39,8 @@ interface StreamWorkspaceProps {
   upstreamUsage: UpstreamUsage | null;
   buyerAddress: string;
   isCustomSecret: boolean;
+  walletKind: 'session' | 'custom' | 'freighter';
+  onConnectFreighter: () => void;
   isFriendbotFunded: boolean;
   isFunding: boolean;
   customSecretInput: string;
@@ -162,6 +164,8 @@ export function StreamWorkspace({
   upstreamUsage,
   buyerAddress,
   isCustomSecret,
+  walletKind,
+  onConnectFreighter,
   isFriendbotFunded,
   isFunding,
   customSecretInput,
@@ -238,11 +242,27 @@ export function StreamWorkspace({
               )}
             </button>
             <span className="text-[10px] text-slate-500">
-              {isCustomSecret ? 'custom key' : isFriendbotFunded ? 'Friendbot funded' : 'session key'}
+              {walletKind === 'freighter'
+                ? 'Freighter'
+                : isCustomSecret
+                  ? 'custom key'
+                  : isFriendbotFunded
+                    ? 'Friendbot funded'
+                    : 'session key'}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {walletKind !== 'freighter' && (
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={onConnectFreighter}
+                className="rounded border border-white/15 bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-slate-100 hover:bg-white/[0.09] disabled:opacity-50"
+              >
+                Connect Freighter
+              </button>
+            )}
             {asset === 'XLM' && (
               <button
                 type="button"

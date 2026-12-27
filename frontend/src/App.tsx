@@ -32,7 +32,9 @@ import type {
 } from './types';
 import {
   loadOrCreateClientWallet,
-  signTransactionXdr,
+  connectFreighter,
+  signOpenTransaction,
+  withFreshVoucherKey,
   signVoucherMessageHex,
   type ClientWalletSession,
 } from './wallet';
@@ -195,6 +197,19 @@ export function App() {
     }
   };
 
+  const handleConnectFreighter = async () => {
+    setError(null);
+    try {
+      if (!health) throw new Error('Server health unknown.');
+      const next = await connectFreighter(health.networkPassphrase);
+      setWallet(next);
+      setFriendbotFundedAddr(null);
+      setAnnouncement(`Connected Freighter account ${next.buyerAddress}`);
+    } catch (err) {
+      setError({ message: err instanceof Error ? err.message : 'Could not connect Freighter.' });
+    }
+  };
+
   const handleFundFriendbot = async () => {
     setError(null);
     setIsFunding(true);
@@ -228,9 +243,7 @@ export function App() {
         activeChannel.protocol !== protocol
       ) {
         // Fresh ephemeral voucher keypair per channel.
-        activeWallet = loadOrCreateClientWallet(
-          wallet.isCustomSecret ? wallet.stellarKeypair.secret() : undefined,
-        );
+        activeWallet = withFreshVoucherKey(wallet);
         setWallet(activeWallet);
         setIsOpening(true);
 
@@ -271,11 +284,8 @@ export function App() {
             expectedContract = pinnedContractId(health);
             assertOpenTransaction({ ...expect, contractId: expectedContract });
           }
-          const signedXdr = signTransactionXdr(
-            prepared.unsignedXdr,
-            prepared.networkPassphrase,
-            activeWallet.stellarKeypair,
-          );
+          if (activeWallet.kind === 'freighter') setAnnouncement('Approve the channel open in Freighter...');
+          const signedXdr = await signOpenTransaction(activeWallet, prepared.unsignedXdr, prepared.networkPassphrase);
           activeChannel = await submitSignedOpen({
             draftId: prepared.draftId,
             signedXdr,
@@ -574,7 +584,7 @@ export function App() {
             }}
             assetDisabled={backendStatus !== 'online' || isStreaming || isOpening || isSettling}
             walletAddress={channel?.buyerAddress ?? wallet.buyerAddress}
-            walletRole="Buyer (Local Key)"
+            walletRole={wallet.kind === 'freighter' ? 'Buyer (Freighter)' : 'Buyer (Local Key)'}
             health={health}
             assets={assets}
             backendStatus={backendStatus}
@@ -657,6 +667,8 @@ export function App() {
                 upstreamUsage={upstreamUsage}
                 buyerAddress={wallet.buyerAddress}
                 isCustomSecret={wallet.isCustomSecret}
+                walletKind={wallet.kind}
+                onConnectFreighter={() => void handleConnectFreighter()}
                 isFriendbotFunded={friendbotFundedAddr === wallet.buyerAddress}
                 isFunding={isFunding}
                 customSecretInput={customSecretInput}

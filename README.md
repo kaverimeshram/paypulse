@@ -24,6 +24,36 @@ Built for **Stellar Hacks: Full Orbit**. Runs on Stellar Testnet with a real LLM
 4. **Settle.** The provider redeems the latest commitment in **one** `close_cooperative` transaction: it pays the provider what is owed and refunds the rest to the buyer.
 5. **Reconcile.** If the model reports `usage.completion_tokens`, the bill is `min(chunks delivered, completion tokens)`. Reconciliation can only lower a bill. In a live run the model reported 115 tokens (mostly hidden reasoning) and the buyer paid for the 18 chunks it received.
 
+## Use it from any agent (no code changes)
+
+Agents shouldn't need a payments SDK. Two drop-ins wrap the same non-custodial client (`cli/agentClient.ts`): keys stay local, every open transaction is checked before signing, and every commitment is capped at chunks received. The spend cap lives **outside the model**, so a prompt can't raise it.
+
+**MCP server** for Claude Code, Claude Desktop, Cursor or any MCP client. It has two tools: `paypulse_ask` (prompt → answer + on-chain receipt) and `paypulse_budget`.
+
+```bash
+claude mcp add paypulse \
+  -e PAYPULSE_API_URL=http://localhost:8787 -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -e PAYPULSE_SESSION_BUDGET=1 \
+  -- npx --prefix /path/to/paypulse/backend tsx /path/to/paypulse/cli/paypulse-mcp.ts
+```
+
+**OpenAI-compatible local proxy** for the OpenAI SDK or any client that takes an OpenAI `baseURL` (verified with the official `openai` SDK). Each request opens a capped channel, streams, and settles. The response carries a `paypulse` field with the paid and refunded amounts and the explorer links.
+
+```bash
+PAYPULSE_PROTOCOL=mpp PAYPULSE_MAX_SPEND_PER_CALL=0.2 npx --prefix backend tsx cli/paypulse-proxy.ts   # http://127.0.0.1:8788/v1
+```
+
+```js
+import OpenAI from 'openai';
+const client = new OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' });
+const stream = await client.chat.completions.create({ model: 'paypulse', stream: true, messages: [{ role: 'user', content: 'Name two colors.' }] });
+for await (const c of stream) process.stdout.write(c.choices[0]?.delta?.content ?? '');
+```
+
+Live Testnet runs, real LLM:
+- **MCP `paypulse_ask`:** "Tokyo." for 0.0002 XLM ([open](https://stellar.expert/explorer/testnet/tx/b50c601f40106552cffe661b3277a36f5bcb1dfbbe92d52eeaa2d335b7b772fb) · [settle](https://stellar.expert/explorer/testnet/tx/166e55388715ddf4cafb29e0d0ad298af013bb4762a8eb3ef541945377afe361)).
+- **Proxy, streaming, MPP channel mode:** 29 chunks for 0.0029 XLM ([open](https://stellar.expert/explorer/testnet/tx/c79bd6acad096a657b2466d147990da10f916d7baf0a6802c881bf5b506ecc01) · [close](https://stellar.expert/explorer/testnet/tx/1e762a5214e1907ab569973b4be937c683584cbf074e6d74b0bae55b80a69890)).
+- **Official `openai` npm SDK (v4) against the proxy:** "Red, blue." for 0.0004 XLM ([settle](https://stellar.expert/explorer/testnet/tx/e81ea0e0f4cdac417872d08386c0f808646a79d7cb12175ed9bbc42a26bf5747)).
+
 ## MPP channel mode, inside a stream
 
 MPP channel mode on Stellar today charges per HTTP request (`402 → sign → 200` per call). PayPulse carries the same MPP pieces inside **one** streamed LLM response:
@@ -86,7 +116,7 @@ PAYPULSE_CONTRACT_ID=CB5EYHDX6I4YCQDLSE462BH6Q4XZHT4ZNFYGK2YAW2RRLZY22NVMP6CX \
   npx --prefix backend tsx cli/paypulse-cli.ts --asset XLM --deposit 0.5 --max-tokens 40
 ```
 
-**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (16 tests) · `npm run build`
+**Tests:** `npm run test:contract` (11 Soroban tests) · `npm run test:backend` (17 tests) · `npm run build`
 
 ## Security model
 
@@ -102,6 +132,8 @@ The buyer trusts the contract, not the server. The provider trusts the contract,
 | Provider vanishes | `close_timeout` after expiry refunds the unredeemed balance, permissionless | `timeout_refunds_only_the_unredeemed_balance_after_expiry` |
 | Server asks the client to sign more than it delivered | Client `SpendGuard` caps at chunks received × quoted price, rebuilds bytes locally | `client SpendGuard refuses…` (backend tests) |
 | Server hands the client a malicious open transaction | Client decodes and checks contract, args, fee cap, all Soroban auth entries | `client rejects an open transaction…` |
+| A prompt-injected agent tries to spend more | MCP server and proxy clamp every call to a per-call cap and a session budget set in env, outside the model | `cli/paypulse-mcp.ts`, `cli/paypulse-proxy.ts` |
+| Wallet signs a different transaction than the one checked | After Freighter signs, the console compares the signed tx hash to the checked one | `frontend/src/wallet.ts` |
 | Stranger stops or drains someone else's stream | Per-channel bearer token issued only to the opener | `issues a channel access token only to the opener` |
 
 Commitment payload (shared byte-for-byte by `contracts/paypulse-channel/src/lib.rs`, `backend/src/crypto.ts` and `frontend/src/lib/paypulseClient.ts`; checked against the deployed contract's `build_voucher_message`):
@@ -126,7 +158,7 @@ The PayPulse contract follows the same safety design as the reference one-way-ch
 - **MPP mode is protocol-compatible, not package-compatible.** Same contract, commitment bytes, challenge and credential fields, but not the `@stellar/mpp` npm package or mppx HTTP headers (see above).
 - **Billing unit is a streamed chunk**, not a tokenizer-exact token; reconciliation with the model's reported usage only ever lowers the bill.
 - **Browser trust:** in the web console the page's code is served by the same server, so the browser guard protects against a compromised API, not a compromised page. The CLI with `--contract` pinned is the fully server-independent path.
-- **Browser keys are ephemeral Testnet keys** in session storage. No Freighter/Varial or passkey wallet integration yet.
+- **Wallets:** the console can use **Freighter** (Testnet) to sign the channel open, or a session key. Commitments are always signed by a local per-channel session key whose public half is locked into the channel, so the wallet isn't prompted every 5 chunks. The Freighter path is built against `@stellar/freighter-api` 6.0.1 and tested for the not-installed case; we have not recorded a run with the extension. There is no passkey or Varial support.
 - **Provider must settle before expiry**; there is no watchtower. Sandbox server-signed test channels can't be settled after a server restart.
 - Testnet only. Not audited.
 
@@ -136,19 +168,28 @@ The PayPulse contract follows the same safety design as the reference one-way-ch
 | --- | --- |
 | **Working product (30)** | Live contract + 6 linked open/settle pairs above (XLM and USDC, real LLM); `npm start` sandbox works with zero keys. |
 | **Innovation (25)** | MPP channel mode metered inside one SSE response (SDF's "pay per token" idea); client pins the reference channel code (MPP issue #73); client-side spend guard; reconciliation that can only lower a bill. |
-| **Market fit (25)** | OpenAI-compatible `/v1/chat/completions` with `Authorization: Bearer <channel token>`, agent CLI with circuit breaker, XLM and USDC. |
-| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 16 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
+| **Market fit (25)** | Drop-ins that agents already speak: an **MCP server** and an **OpenAI-compatible local proxy** (verified with the official `openai` SDK), each with a spend cap the model can't change. Also the agent CLI, a Freighter wallet in the console, XLM and USDC. |
+| **Code quality (20)** | 11 contract tests (one per attack, mutation-checked), 17 backend tests, byte-exact commitment builders checked against live contracts for both modes. |
 
 ## Hackathon transparency
 
-- **Pre-window baseline (`Dec 7, 2026`, commit `a15035d`):** initial monorepo scaffold created by `@kaverimeshram` with a first `PaymentChannel` contract, voucher helpers and a prototype sandbox UI/CLI.
-- **Built during Full Orbit (`Dec 14–29, 2026`):**
-  - Rewrote the contract: provider-only redemption, partial `settle`, `top_up`, constructor-set admin/allowlist, contract-bound `PAYPULSE_V2` commitments, no key rotation, 11 attack tests. Redeployed as `CB5EYH…P6CX`.
-  - Non-custodial client signing with a client-side open-transaction check and `SpendGuard` (browser + CLI).
-  - SSE backpressure gating, OpenAI-compatible 402 gateway, upstream usage reconciliation (buyer-safe).
-  - Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Railway config.
-  - MPP channel mode on Stellar's reference one-way-channel via factory, with client-side code pinning.
-  - Live XLM, USDC and MPP runs with a real LLM (table above).
+Full Orbit window: **Dec 14–29, 2026**. Commits are listed in history order (`git log --reverse`). Only work after `a15035d` should be scored.
+
+| Commit | Author | What |
+| --- | --- | --- |
+| `a15035d` | `@kaverimeshram` | **Before the window (Dec 7).** Monorepo scaffold: first `PaymentChannel` contract, voucher helpers, prototype sandbox UI/CLI. |
+| `ed89139`, `892f05b` | `@kaverimeshram` | Testnet deploy script, first live settlement wiring, single-port `npm start`. |
+| `b0dfd52`, `be3a4ea` | `@kaverimeshram` | Live SAC balance errors, demo script, Vercel config. Their author dates (Dec 24/25) are earlier than their parent `892f05b` (Dec 26), so they were made on or after Dec 26. |
+| `b0a09c2` → latest | – | Everything else, below. |
+
+Built during the window:
+- Rewrote the contract: provider-only redemption, partial `settle`, `top_up`, constructor-set admin/allowlist, contract-bound `PAYPULSE_V2` commitments, no key rotation, 11 attack tests. Redeployed as `CB5EYH…P6CX`.
+- Non-custodial client signing with a client-side open-transaction check and `SpendGuard` (browser + CLI).
+- SSE backpressure gating, OpenAI-compatible 402 gateway, upstream usage reconciliation (buyer-safe).
+- Per-channel access tokens, POST streaming with prompt limits, draft expiry, durable JSON persistence, Railway config.
+- MPP channel mode on Stellar's reference one-way-channel via factory, with client-side code pinning.
+- MCP server and OpenAI-compatible local proxy for agents, plus Freighter signing in the console.
+- Live XLM, USDC and MPP runs with a real LLM (tables above).
 
 ## API
 

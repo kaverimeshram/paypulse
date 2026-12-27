@@ -205,6 +205,31 @@ export function LandingPage({ backendStatus, health, onRetry, onOpenConsole }: L
           </div>
         </section>
 
+        {/* Agent drop-ins */}
+        <section id="agents" className={`${sectionWrap} grid gap-8 py-16 sm:py-20 lg:grid-cols-[0.8fr_1.2fr] lg:gap-16 lg:py-24`}>
+          <div>
+            <h2 className="max-w-md font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">Your agent doesn't change.</h2>
+            <p className="mt-5 max-w-md text-sm leading-6 text-slate-400">
+              Add PayPulse as an MCP tool, or point any OpenAI SDK at a local endpoint. Keys stay on the agent's machine, and the spend cap is set outside the model, so a prompt can't raise it.
+            </p>
+          </div>
+          <div className="min-w-0 space-y-4">
+            {[
+              ['MCP: Claude Code, Claude Desktop, Cursor', 'claude mcp add paypulse -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 \\\n  -- npx --prefix backend tsx cli/paypulse-mcp.ts'],
+              ['OpenAI SDK or any OpenAI-compatible client', "npx --prefix backend tsx cli/paypulse-proxy.ts\n\nnew OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' })"],
+            ].map(([label, code]) => (
+              <div key={label} className="rounded-xl border border-white/[0.08] bg-[#0b0f13]">
+                <p className="border-b border-white/[0.08] px-4 py-2.5 text-xs font-medium text-slate-300">{label}</p>
+                <pre className="overflow-x-auto px-4 py-3 font-mono text-[12px] leading-5 text-teal-50/90">{code}</pre>
+              </div>
+            ))}
+            <p className="text-xs leading-5 text-slate-500">
+              Each call opens a capped channel, streams, and settles on Stellar. Verified live with the official <code className="font-mono">openai</code> npm SDK:{' '}
+              <a className="text-teal-100 underline decoration-teal-100/30 underline-offset-4" href="https://stellar.expert/explorer/testnet/tx/e81ea0e0f4cdac417872d08386c0f808646a79d7cb12175ed9bbc42a26bf5747" target="_blank" rel="noreferrer">settlement tx</a>.
+            </p>
+          </div>
+        </section>
+
         {/* Proof */}
         <section id="proof" className={`${sectionWrap} py-16 sm:py-20 lg:py-24`}>
           <h2 className="font-serif text-4xl tracking-[-0.02em] sm:text-5xl">Running on Stellar Testnet, with a real model.</h2>
