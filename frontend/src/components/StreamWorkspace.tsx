@@ -5,16 +5,16 @@ import type { AssetSymbol, ChannelStatus, UpstreamUsage } from '../types';
 
 const EXAMPLE_PROMPTS = [
   {
-    label: 'Voucher rules',
-    text: 'Explain the voucher interval reported by PayPulse, including nonce ordering and client-side Ed25519 signing.',
+    label: 'How it works',
+    text: 'Explain in 3 short bullets how PayPulse lets users stop an AI stream early and keep unspent money.',
   },
   {
-    label: 'Settlement flow',
+    label: 'Code walkthrough',
     text: 'Trace a Soroban channel settlement from open_channel_with_key to close_cooperative payout and buyer refund.',
   },
   {
-    label: 'Agent budget',
-    text: 'Design an AI agent loop that sets a bounded Stellar budget, signs rolling vouchers, and stops on cutoff.',
+    label: 'Agent spending caps',
+    text: 'Why do autonomous AI agents need hard spending caps and instant cutoffs when calling LLM APIs?',
   },
 ];
 

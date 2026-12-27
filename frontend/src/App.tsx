@@ -469,14 +469,14 @@ export function App() {
   const activeStep = status === 'settled' ? 3 : isStreaming ? 2 : channel ? 3 : 1;
   const flowHint =
     backendStatus !== 'online'
-      ? 'The console reads its asset and network settings from the service.'
+      ? 'Connecting to the PayPulse metering service…'
       : !channel
-        ? 'Your browser holds the Testnet buyer & Ed25519 voucher keys. Choose an asset and start.'
+        ? 'Pick XLM (1-click free Testnet) or USDC, set a small spending cap, and stream.'
         : isStreaming
-          ? 'Chunks stream as your browser signs rolling PAYPULSE_V1 vouchers.'
+          ? 'Streaming live — hit Stop anytime to freeze spending.'
           : status === 'settled'
-            ? 'Reconciled receipt and on-chain settlement details below.'
-            : 'Review your client-signed vouchers, then settle in one transaction.';
+            ? 'Done — exact amount paid and unspent balance returned in one transaction.'
+            : 'Click below to pay for what was delivered and refund the rest.';
 
   return (
     <>
@@ -510,14 +510,14 @@ export function App() {
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <h1 id="console-title" className="font-serif text-3xl tracking-tight text-slate-100 sm:text-4xl">
-                    Run a non-custodial metered stream
+                    Pay AI per word, stop anytime
                   </h1>
                   <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">{flowHint}</p>
                 </div>
               </div>
 
               <ol aria-label="Payment flow progress" className="mt-5 grid grid-cols-3 border-y border-white/[0.08]">
-                {['Sign escrow', 'Stream & authorize', 'Settle once'].map((label, index) => {
+                {['Set cap', 'Stream & meter', 'Settle & refund'].map((label, index) => {
                   const step = index + 1;
                   const complete = step < activeStep || status === 'settled';
                   const active = step === activeStep && status !== 'settled';

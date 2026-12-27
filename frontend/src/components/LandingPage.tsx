@@ -15,12 +15,12 @@ interface LandingPageProps {
 function StatusLine({ status, mode }: { status: BackendStatus; mode: HealthInfo['mode'] | undefined }) {
   const label =
     status === 'checking'
-      ? 'Reading service'
+      ? 'Connecting…'
       : status === 'offline'
         ? 'Service offline'
         : mode === 'testnet-live'
-          ? 'Testnet live'
-          : 'Testnet sandbox';
+          ? 'Live on Stellar Testnet'
+          : 'Sandbox mode';
 
   return (
     <span className="inline-flex items-center gap-2 text-xs">
@@ -58,9 +58,9 @@ export function LandingPage({
         </a>
 
         <nav aria-label="Main navigation" className="flex items-center gap-5 sm:gap-8">
-          <a href="#mechanics" className="hidden min-h-11 items-center text-sm text-slate-400 transition-colors hover:text-slate-100 sm:inline-flex">Payment flow</a>
+          <a href="#mechanics" className="hidden min-h-11 items-center text-sm text-slate-400 transition-colors hover:text-slate-100 sm:inline-flex">How it works</a>
           <button type="button" onClick={onOpenConsole} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-teal-200 px-4 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200">
-            Open console
+            Try live demo
           </button>
         </nav>
       </header>
@@ -68,80 +68,79 @@ export function LandingPage({
       <main>
         <section className="mx-auto grid w-full max-w-[1320px] gap-12 px-5 pb-20 pt-12 sm:px-8 sm:pb-28 sm:pt-16 lg:grid-cols-[1.08fr_0.92fr] lg:items-center lg:gap-16 lg:px-12 lg:pb-32 lg:pt-20">
           <div className="max-w-[690px]">
-            <div className="mb-7 flex flex-wrap items-center gap-x-4 gap-y-2 text-slate-400">
+            <div className="mb-7 flex flex-wrap items-center gap-x-3 gap-y-2 text-slate-400">
               <StatusLine status={backendStatus} mode={health?.mode} />
-              <span className="text-xs text-slate-500">·</span>
-              <span className="text-xs text-slate-400">Client-signed Soroban channels</span>
+              <span className="text-xs text-slate-600">·</span>
+              <span className="text-xs text-slate-400">Pay-as-you-stream AI billing</span>
             </div>
-            <h1 className="max-w-[720px] font-serif text-[clamp(3.25rem,7.4vw,6.5rem)] leading-[0.93] tracking-[-0.03em] text-[#eef3ee]">
-              A verifiable bill for streamed AI.
+            <h1 className="max-w-[720px] font-serif text-[clamp(3.25rem,7.2vw,6.4rem)] leading-[0.94] tracking-[-0.03em] text-[#eef3ee]">
+              Pay AI only for the words you get.
             </h1>
             <p className="mt-7 max-w-[560px] text-base leading-7 text-slate-300 sm:text-lg sm:leading-8">
-              Buyers lock a bounded XLM or USDC float on Soroban and sign rolling Ed25519 vouchers from their own client key. If signatures stop, streaming halts. One atomic close settles usage and refunds the rest.
+              Stop locking $20 in prepaid AI credit packs. Set a tiny spending cap, stream answers live, stop mid-sentence anytime, and get every unspent cent back automatically.
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-4">
               <button type="button" onClick={onOpenConsole} className="inline-flex min-h-12 items-center gap-3 rounded-lg bg-teal-200 px-5 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200">
-                Try a metered stream
+                Try live demo
               </button>
               <a href="#mechanics" className="inline-flex min-h-12 items-center gap-2 px-2 text-sm font-medium text-slate-400 transition-colors hover:text-slate-100">
-                See how it settles
+                How it works
               </a>
             </div>
             <div className="mt-12 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-white/[0.1] pt-5 text-xs text-slate-400">
-              <span>Verified Testnet SAC assets</span>
+              <span>Supported on Stellar Testnet</span>
               {assets.length > 0 ? assets.map((asset) => (
                 <span key={asset.symbol} className="font-mono-tabular text-teal-100">{asset.symbol}</span>
-              )) : <span>{backendStatus === 'checking' ? 'Loading asset list' : 'Asset list unavailable'}</span>}
+              )) : <span>{backendStatus === 'checking' ? 'Loading assets…' : 'Assets unavailable'}</span>}
             </div>
           </div>
 
-          <aside className="relative mx-auto w-full max-w-[560px] lg:mr-0" aria-label="Live PayPulse service readout">
+          <aside className="relative mx-auto w-full max-w-[560px] lg:mr-0" aria-label="Live PayPulse pricing and settlement summary">
             <div className="rounded-xl border border-white/[0.1] bg-[#11161c] p-5 text-slate-100 sm:p-7">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/15 pb-5">
                 <div>
-                  <h2 className="font-serif text-2xl tracking-tight">Channel protocol</h2>
+                  <h2 className="font-serif text-2xl tracking-tight">How a 5-second stream settles</h2>
                 </div>
                 {backendStatus === 'offline' ? (
                   <button type="button" onClick={onRetry} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-white/20 px-3 text-xs text-slate-200 transition-colors hover:bg-white/10">
-                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" /> Check service
+                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" /> Retry
                   </button>
                 ) : <StatusLine status={backendStatus} mode={health?.mode} />}
               </div>
 
               <dl className="grid grid-cols-2 border-b border-white/[0.1] py-4 text-sm">
                 <div className="border-r border-white/15 pr-4">
-                  <dt className="text-xs text-slate-400">Custody model</dt>
-                  <dd className="mt-2 font-medium text-teal-100">Client-signed keys</dd>
+                  <dt className="text-xs text-slate-400">Who holds your keys</dt>
+                  <dd className="mt-2 font-medium text-teal-100">Only you (your browser/CLI)</dd>
                 </div>
                 <div className="pl-4">
-                  <dt className="text-xs text-slate-400">Mode</dt>
-                  <dd className="mt-2 font-medium">{health ? (health.mode === 'testnet-live' ? 'Live testnet' : 'Sandbox') : '—'}</dd>
+                  <dt className="text-xs text-slate-400">If you stop early</dt>
+                  <dd className="mt-2 font-medium text-emerald-300">Unspent funds auto-refund</dd>
                 </div>
               </dl>
 
               <div className="grid grid-cols-[1fr_auto] items-end gap-4 border-b border-white/[0.1] py-5">
                 <div>
-                  <p className="text-xs text-slate-400">Rate per chunk</p>
+                  <p className="text-xs text-slate-400">Pay-as-you-go rate</p>
                   <p className="mt-2 font-mono-tabular text-2xl tracking-tight text-teal-100 sm:text-3xl">
                     {quoteAsset ? formatMoney(quoteAsset.pricePerToken, quoteAsset.currencySign, 5, quoteAsset.symbol) : '—'}
                   </p>
                 </div>
-                <p className="pb-1 font-mono-tabular text-xs text-slate-400">{quoteAsset ? `${quoteAsset.symbol} / chunk` : 'Waiting for API'}</p>
+                <p className="pb-1 font-mono-tabular text-xs text-slate-400">{quoteAsset ? `${quoteAsset.symbol} per word chunk` : 'Waiting for API'}</p>
               </div>
 
               <dl className="grid grid-cols-2 gap-5 py-5 text-sm">
                 <div>
-                  <dt className="text-xs text-slate-400">Backpressure gate</dt>
-                  <dd className="mt-2 font-mono-tabular text-lg">{health ? `Every ${health.voucherIntervalTokens} chunks` : '—'}</dd>
+                  <dt className="text-xs text-slate-400">On-chain fee overhead</dt>
+                  <dd className="mt-2 font-mono-tabular text-lg">1 tx total (not per word)</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-400">Soroban contract</dt>
+                  <dt className="text-xs text-slate-400">Verified Stellar contract</dt>
                   {contractHref ? (
                     <dd className="mt-2"><a href={contractHref} target="_blank" rel="noreferrer" className="font-mono-tabular text-sm text-teal-100 underline decoration-teal-200/50 underline-offset-4 hover:text-white">{truncateMiddle(health?.contractId ?? '', 6, 4)}</a></dd>
-                  ) : <dd className="mt-2 font-mono-tabular text-sm">{backendStatus === 'checking' ? 'Reading…' : 'Not configured'}</dd>}
+                  ) : <dd className="mt-2 font-mono-tabular text-sm">{backendStatus === 'checking' ? 'Loading…' : 'Not configured'}</dd>}
                 </div>
               </dl>
-
             </div>
           </aside>
         </section>
@@ -150,23 +149,23 @@ export function LandingPage({
           <div className="mx-auto w-full max-w-[1320px] px-5 py-16 sm:px-8 sm:py-20 lg:px-12 lg:py-24">
             <div className="grid gap-8 lg:grid-cols-[0.62fr_1.38fr] lg:gap-16">
               <div>
-                <h2 className="max-w-sm font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">Client-authorized spend, settled once.</h2>
+                <h2 className="max-w-sm font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">No subscriptions. No wasted credits.</h2>
               </div>
               <ol className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
                 <li className="grid gap-3 py-5 sm:grid-cols-[64px_1fr_1.1fr] sm:items-start sm:gap-5 sm:py-6">
                   <span className="font-mono-tabular text-xs text-teal-100/70">01</span>
-                  <h3 className="text-sm font-semibold">Sign escrow on-chain</h3>
-                  <p className="text-sm leading-6 text-slate-400">Your browser or CLI signs `open_channel_with_key` directly, locking XLM or USDC and binding your local Ed25519 voucher key.</p>
+                  <h3 className="text-sm font-semibold">Set a tiny spending cap</h3>
+                  <p className="text-sm leading-6 text-slate-400">Lock $0.05 USDC or 0.50 XLM on Stellar. Even if an AI agent loops or breaks, it can never spend past your cap.</p>
                 </li>
                 <li className="grid gap-3 py-5 sm:grid-cols-[64px_1fr_1.1fr] sm:items-start sm:gap-5 sm:py-6">
                   <span className="font-mono-tabular text-xs text-teal-100/70">02</span>
-                  <h3 className="text-sm font-semibold">Authorize chunks via backpressure</h3>
-                  <p className="text-sm leading-6 text-slate-400">Every 5 chunks, the client signs a 75-byte `PAYPULSE_V1` commitment. Without a valid signature, the stream halts immediately.</p>
+                  <h3 className="text-sm font-semibold">Pay word by word as it streams</h3>
+                  <p className="text-sm leading-6 text-slate-400">Your browser or CLI signs tiny off-chain receipts every 5 chunks. If your device stops signing, the AI stops streaming immediately.</p>
                 </li>
                 <li className="grid gap-3 py-5 sm:grid-cols-[64px_1fr_1.1fr] sm:items-start sm:gap-5 sm:py-6">
                   <span className="font-mono-tabular text-xs text-teal-100/70">03</span>
-                  <h3 className="text-sm font-semibold">Reconcile and settle</h3>
-                  <p className="text-sm leading-6 text-slate-400">One Soroban close verifies the highest-nonce signature, pays the provider, refunds unused stroops, and records the full usage receipt.</p>
+                  <h3 className="text-sm font-semibold">Stop anytime and keep the rest</h3>
+                  <p className="text-sm leading-6 text-slate-400">One Stellar settlement pays the AI provider for the exact usage delivered and returns every leftover fraction of a cent to you.</p>
                 </li>
               </ol>
             </div>
@@ -175,18 +174,18 @@ export function LandingPage({
 
         <section className="mx-auto grid w-full max-w-[1320px] gap-8 px-5 py-16 sm:px-8 sm:py-20 lg:grid-cols-[1fr_auto] lg:items-end lg:px-12 lg:py-24">
           <div>
-            <h2 className="max-w-2xl font-serif text-4xl leading-[1.03] tracking-[-0.025em] sm:text-6xl">Verify every chunk before it settles.</h2>
+            <h2 className="max-w-2xl font-serif text-4xl leading-[1.03] tracking-[-0.025em] sm:text-6xl">Watch a live cap settle in 10 seconds.</h2>
           </div>
           <button type="button" onClick={onOpenConsole} className="inline-flex min-h-12 items-center justify-center justify-self-start rounded-lg bg-teal-200 px-5 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200 lg:justify-self-end">
-            Open the console
+            Open live console
           </button>
         </section>
       </main>
 
       <footer className="border-t border-white/[0.08]">
         <div className="mx-auto flex max-w-[1320px] flex-col gap-3 px-5 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-12">
-          <span>PayPulse · Stellar Soroban</span>
-          <span>Client-signed PAYPULSE_V1 commitments · Atomic close</span>
+          <span>PayPulse · Built on Stellar Soroban</span>
+          <span>1-tx settlement · Client-held keys · Instant refund</span>
         </div>
       </footer>
     </div>

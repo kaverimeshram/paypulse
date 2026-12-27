@@ -1,8 +1,20 @@
 # PayPulse
 
-**Non-custodial streaming inference metering and verifiable usage receipts on Stellar Soroban.**
+**Pay AI only for the words delivered. Set a cap, stream live, stop mid-sentence anytime, and get every unspent cent back in 1 Stellar transaction.**
 
 Built for **Stellar Hacks: Full Orbit**.
+
+- **The Problem:** Buying AI APIs forces users and autonomous agents to lock up $20+ in prepaid credit packs—or trust a server not to overcharge when a stream crashes, loops, or gets cut short.
+- **The Solution:** PayPulse locks a tiny budget (`0.50 XLM` or `$0.05 USDC`) inside a Soroban payment channel controlled by **your own client key**, streams AI responses over SSE while signing micro-approvals every few chunks, halts delivery immediately if approvals stop, and settles everything in **1 atomic Stellar transaction** (paying what was used and refunding the rest).
+
+## Full Orbit Judging Criteria Map
+
+| Criterion (Weight) | Verifiable Proof in This Repo |
+| --- | --- |
+| **Working Product (30%)** | Real Stellar Testnet contract [`CAJXJO...QPI5`](https://stellar.expert/explorer/testnet/contract/CAJXJOQY4LVSLHH3FKC4AIO5F7IXWWRAY4MXADAMLZCHAMWILNYDQPI5) with real `XLM` & `USDC` open + settle transactions linked below; 1-click Friendbot `XLM` live flow in the UI & CLI (`npm start`). |
+| **Innovation (25%)** | Mid-stream SSE backpressure gating (`voucher_required` pause/cutoff every N chunks), client-held Ed25519 signing (`BUYER_SECRET_KEY` never leaves client), and post-stream reconciliation against upstream `usage.completion_tokens`. |
+| **Market Fit (25%)** | Built for AI inference APIs & agents needing sub-cent, zero-subscription metering without trusting a proxy with wallet secrets; includes a custom `HTTP 402` OpenAI-compatible `/v1/chat/completions` endpoint and Groq/Gemini/OpenRouter support. |
+| **Code Quality (20%)** | 6/6 Soroban Rust unit tests (`cargo test`), 9/9 backend TypeScript tests (`npm --prefix backend test`), strict XDR draft verification before Testnet relay, durable disk persistence (`channels.json`), and transparent live vs. simulator labeling. |
 
 ## Live Stellar Testnet Proof
 
