@@ -443,7 +443,12 @@ async function run(): Promise<void> {
       tokenCount: number;
     };
     const lastAcked = vouchers[vouchers.length - 1]?.tokenCount ?? 0;
-    if (vouchers.length === 0 || challenge.tokenCount > lastAcked) {
+    const lastSignedAmount = BigInt(vouchers[vouchers.length - 1]?.amountStroops ?? '0');
+    if (
+      vouchers.length === 0 ||
+      BigInt(challenge.amountStroops) > lastSignedAmount ||
+      challenge.tokenCount > lastAcked
+    ) {
       finalClientVoucher = {
         nonce: challenge.nextNonce,
         amountStroops: challenge.amountStroops,

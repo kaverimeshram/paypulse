@@ -91,9 +91,10 @@ CONTRACT_ID=${CONTRACT_ID}
 PROVIDER_PUBLIC_KEY=${PROVIDER_PUBLIC_KEY}
 PROVIDER_SECRET_KEY=${PROVIDER_SECRET_KEY}
 STELLAR_MODE=live
-BUYER_SECRET_KEY=${BUYER_SECRET_KEY}
 EOF
 echo "--------------------------------------------------------------------"
 echo ""
-echo "Note: Remember to ensure the buyer account holds Testnet USDC/EURC/USDT0"
-echo "      SAC balance matching your deposit float before opening a live channel."
+echo "Client-only buyer key (keep out of backend/.env, pass via CLI --buyer-secret or browser):"
+echo "PAYPULSE_BUYER_SECRET=${BUYER_SECRET_KEY}"
+echo ""
+echo "Note: For USDC settlement, ensure both buyer and provider accounts hold a Testnet USDC trustline."

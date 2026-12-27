@@ -421,7 +421,12 @@ export function App() {
 
       if (channel.nonCustodial) {
         const challenge = await fetchVoucherChallenge(channel.channelId);
-        if (vouchers.length === 0 || challenge.tokenCount > (channel.acknowledgedTokens ?? 0)) {
+        const lastSignedAmount = BigInt(vouchers[vouchers.length - 1]?.amountStroops ?? '0');
+        const needsFinalSign =
+          vouchers.length === 0 ||
+          BigInt(challenge.amountStroops) > lastSignedAmount ||
+          challenge.tokenCount > (channel.acknowledgedTokens ?? 0);
+        if (needsFinalSign) {
           finalClientVoucher = {
             nonce: challenge.nextNonce,
             amountStroops: challenge.amountStroops,

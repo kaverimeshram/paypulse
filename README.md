@@ -28,6 +28,15 @@ PayPulse gives AI inference providers and autonomous agents a verifiable usage b
 3. **Reconciled Settlement Receipt (`POST /api/channel/settle`)** — When an upstream OpenAI-compatible LLM reports `usage.completion_tokens`, final billable stroops reconcile against `completion_tokens` (floored by any already-signed rolling voucher commitment so monotonicity holds). One atomic `close_cooperative` Soroban transaction verifies the highest-nonce Ed25519 signature via `env.crypto().ed25519_verify`, pays earned stroops to the provider, refunds unspent balance to the buyer, and records the full receipt (`billingBasis`: `upstream-completion-tokens`, `rolling-voucher-floor`, or `streamed-chunks`).
 4. **Permissionless Timeout Recovery (`POST /api/channel/timeout`)** — If a provider disappears before settling, `close_timeout(channel_id)` refunds 100% of escrowed funds back to the buyer once `ledger.sequence >= expiry_ledger`.
 
+### How PayPulse Differs From Per-Request `x402` / `@stellar/mpp`
+
+| Capability | Per-Request `x402` / `@stellar/mpp/channel` | PayPulse |
+| --- | --- | --- |
+| **Payment unit** | One HTTP request = one payment step | One long-lived SSE stream gated mid-stream every N chunks |
+| **Stream cutoff** | Request-level gate | Server pauses (`voucher_required`) & aborts SSE if client stops signing |
+| **Circuit breaker** | Wait for response end | Client **Stop stream** freezes trailing spend to the latest voucher |
+| **Usage billing** | Fixed per-request price | Reconciles `chunksDelivered` vs. upstream `usage.completion_tokens` on close |
+
 ### Canonical 75-Byte `PAYPULSE_V1` Voucher Payload
 
 Shared byte-for-byte between `contracts/paypulse-channel/src/lib.rs` and `backend/src/crypto.ts`:

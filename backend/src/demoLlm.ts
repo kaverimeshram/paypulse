@@ -192,18 +192,26 @@ async function* streamFromOpenAI(
             completion_tokens?: number;
             total_tokens?: number;
           } | null;
+          x_groq?: {
+            usage?: {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              total_tokens?: number;
+            } | null;
+          };
         };
         const delta = parsed.choices?.[0]?.delta?.content;
         if (delta) {
           yield { type: 'delta', text: delta, delayMs: 0 };
         }
-        if (parsed.usage && typeof parsed.usage.total_tokens === 'number') {
+        const rawUsage = parsed.usage ?? parsed.x_groq?.usage;
+        if (rawUsage && typeof rawUsage.total_tokens === 'number') {
           yield {
             type: 'usage',
             usage: {
-              promptTokens: Number(parsed.usage.prompt_tokens ?? 0),
-              completionTokens: Number(parsed.usage.completion_tokens ?? 0),
-              totalTokens: Number(parsed.usage.total_tokens ?? 0),
+              promptTokens: Number(rawUsage.prompt_tokens ?? 0),
+              completionTokens: Number(rawUsage.completion_tokens ?? 0),
+              totalTokens: Number(rawUsage.total_tokens ?? 0),
             },
           };
         }
