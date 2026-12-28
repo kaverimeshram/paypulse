@@ -1,4 +1,5 @@
-import { ArrowUpRight, RotateCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, ArrowUpRight, Check, Copy, RotateCw } from 'lucide-react';
 import { truncateMiddle } from '../api';
 import type { AssetMeta, HealthInfo } from '../types';
 
@@ -13,276 +14,338 @@ interface LandingPageProps {
 }
 
 const EXPLORER = 'https://stellar.expert/explorer/testnet';
+const REPO = 'https://github.com/kaverimeshram/paypulse';
+const wrap = 'mx-auto w-full max-w-[1200px] px-4 sm:px-8 lg:px-12';
+const display = "font-['Instrument_Serif',ui-serif,Georgia,serif] font-normal";
 
-/** Every figure on this page links to where it came from. */
-const EVIDENCE = [
+const STATS = [
+  { value: '2', label: 'transactions per answer, however long it streams' },
+  { value: '5', label: 'chunks at most between payments' },
+  { value: '0', label: 'accounts, API keys or cards' },
+  { value: '100%', label: 'of what you didn’t use comes back' },
+];
+
+const PROBLEMS = [
   {
     figure: '79%',
-    label: 'of OpenRouter tokens came from agent API keys',
-    detail: 'November 2026. Agents, not people, are now the main buyers of AI inference.',
-    source: 'OpenRouter State of AI 2026',
+    line: 'of tokens on OpenRouter are bought by agents, not people.',
+    source: 'OpenRouter, State of AI 2026',
     href: 'https://openrouter.ai/state-of-ai',
   },
   {
-    figure: '$0.15',
-    label: 'per million tokens, blended price',
-    detail: 'Down 84% in a year. A typical answer costs a fraction of a cent: far below what cards or invoices can charge.',
-    source: 'Stripe on 3.13 quadrillion OpenRouter tokens',
-    href: 'https://stripe.com/blog/analyzing-quadrillions-of-tokens-processed-on-openrouter-2026',
-  },
-  {
     figure: '$1,600',
-    label: 'in prepaid credits lost after using $0.28',
-    detail: 'OpenAI credits expire after a year with no reminder. Developers report losing $250, $400, $1,060 and more.',
+    line: 'in prepaid credits one developer lost when they expired.',
     source: 'OpenAI developer forum',
     href: 'https://community.openai.com/t/i-feel-scammed-paid-1-600-in-openai-api-credits-just-0-28-used-then-gone-the-expiry-was-never-communicated-to-me-at-any-point/1403086',
   },
   {
-    figure: 'Nov 2026',
-    label: 'pay-per-token inference went live over MPP, on Tempo',
-    detail: 'Boundless sells 16 open models to agents per token with no account or API key. Stellar has no equivalent yet.',
-    source: 'Boundless on MPP',
-    href: 'https://defiprime.com/boundless-mpp-tempo-inference-payments',
+    figure: '$0.30',
+    line: 'card fee on an answer that costs a fraction of a cent.',
+    source: 'Stripe US pricing',
+    href: 'https://stripe.com/pricing',
   },
 ];
 
-const RUNS = [
-  { label: 'Circuit breaker at 40 chunks', paid: '0.0040 XLM', refunded: '0.4960 XLM', open: '0ad235d201a11d9dcf41e1c20f5d0402bb1345ac513ad6eef73f265ec41fafe0', settle: 'c51585909de13695a9f5c2aa357e446ee67ff0044b6d3328737c15cf86307660' },
-  { label: 'MPP channel mode, 6 commitments', paid: '0.0030 XLM', refunded: '0.4970 XLM', open: '105ac4a255de24b3b5e5006648f8c1849f9593d536bbc055a4c0409a7a23a81c', settle: 'f644e10567685ef1a9f3c2da3b7a0d33bc532e3ec36714bfe4f275a987a938ff' },
-  { label: 'USDC, stopped at 25 chunks', paid: '$0.0005', refunded: '$0.0495', open: '0bdb4fc13ac7799d4c7275cd462204a4be9bc58fcbcfe34202f45469425de0bf', settle: 'e8aa7137676879e73b3d153a8c2f7e8733ac4c1a5237f0ce95068f7d5dee0a51' },
+const STEPS = [
+  { title: 'Lock a cap', body: 'The agent puts a small deposit into a Soroban payment channel. That deposit is the most it can ever spend.' },
+  { title: 'Pay as it streams', body: 'Every five chunks, the agent signs a running total for what it received. No signature, no more words.' },
+  { title: 'Settle once', body: 'One transaction pays the provider for exactly what was delivered and sends the rest back.' },
 ];
 
-function StatusLine({ status, mode }: { status: BackendStatus; mode: HealthInfo['mode'] | undefined }) {
-  const label =
-    status === 'checking' ? 'Connecting…' : status === 'offline' ? 'Service offline' : mode === 'testnet-live' ? 'Live on Stellar Testnet' : 'Sandbox mode';
-  return (
-    <span className="inline-flex items-center gap-2 text-xs">
-      <span className={`h-2 w-2 rounded-full ${status === 'online' ? 'bg-emerald-400' : status === 'checking' ? 'bg-amber-300' : 'bg-red-400'}`} aria-hidden="true" />
-      <span>{label}</span>
+const RUNS = [
+  { label: 'Stopped by the buyer at 75 chunks', paid: '0.0075 XLM', back: '0.4925 XLM', open: 'd36fcaf57e04e0105b63790ba26a3c02bd92b5ee51dcd3db98e939992e74a11f', settle: '0daaaecca366415ff549640ef404dae92074b1311b2d3200a2d39d1cab52be9c' },
+  { label: 'MPP channel mode, 30 chunks', paid: '0.0030 XLM', back: '0.4970 XLM', open: '105ac4a255de24b3b5e5006648f8c1849f9593d536bbc055a4c0409a7a23a81c', settle: 'f644e10567685ef1a9f3c2da3b7a0d33bc532e3ec36714bfe4f275a987a938ff' },
+  { label: 'USDC, stopped at 25 chunks', paid: '$0.0005', back: '$0.0495', open: '0bdb4fc13ac7799d4c7275cd462204a4be9bc58fcbcfe34202f45469425de0bf', settle: 'e8aa7137676879e73b3d153a8c2f7e8733ac4c1a5237f0ce95068f7d5dee0a51' },
+];
+
+/** A dust cloud of teal particles gathered along a heartbeat line. Static when the viewer prefers reduced motion. */
+function PulseField({ center = 0.55 }: { center?: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let w = 0, h = 0, raf = 0;
+    let seed = 7; // seeded so the field looks the same on every load
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const gauss = () => (rnd() + rnd() + rnd() + rnd() - 2) / 2;
+    // one heartbeat per width: flat, small dip, tall spike, deep dip, back to flat
+    const beat = (x: number) => {
+      const p = (x - 0.58) / 0.16;
+      if (p < 0 || p > 1) return 0;
+      if (p < 0.2) return -p * 0.9;
+      if (p < 0.45) return -0.18 + (p - 0.2) * 4.7;
+      if (p < 0.7) return 1.0 - (p - 0.45) * 6.2;
+      return -0.55 + (p - 0.7) * 1.83;
+    };
+    const core = Array.from({ length: 3600 }, () => ({ x: rnd(), off: gauss(), a: 0.35 + rnd() * 0.65, s: rnd() < 0.06 ? 2 : 1.2, ph: rnd() * 6.28, v: 0.5 + rnd() }));
+    const haze = Array.from({ length: 900 }, () => ({ x: rnd(), off: gauss() * 4, a: 0.08 + rnd() * 0.25, s: 1, ph: rnd() * 6.28, v: 0.3 + rnd() * 0.5 }));
+    const resize = () => {
+      const r = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = r.width; h = r.height;
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    const draw = (t: number) => {
+      ctx.clearRect(0, 0, w, h);
+      const mid = h * center, amp = h * 0.36, spread = Math.max(10, h * 0.035);
+      const k = still ? 0 : t / 1000;
+      for (const set of [haze, core]) {
+        for (const d of set) {
+          const x = (d.x + k * 0.006 * d.v) % 1;
+          const b = beat(x);
+          const y = mid - b * amp + d.off * spread * (1 + Math.abs(b) * 1.6);
+          const tw = still ? 1 : 0.7 + 0.3 * Math.sin(k * 1.4 * d.v + d.ph);
+          const edge = Math.min(1, x * 5, (1 - x) * 5);
+          ctx.fillStyle = `rgba(117, 214, 194, ${(d.a * tw * edge).toFixed(3)})`;
+          ctx.fillRect(x * w, y, d.s, d.s);
+        }
+      }
+      if (!still) raf = requestAnimationFrame(draw);
+    };
+    resize();
+    const ro = new ResizeObserver(() => { resize(); if (still) draw(0); });
+    ro.observe(canvas);
+    raf = requestAnimationFrame(draw);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [center]);
+  return <canvas ref={ref} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />;
+}
+
+function PillButton({ children, onClick, href, variant = 'solid' }: { children: React.ReactNode; onClick?: () => void; href?: string; variant?: 'solid' | 'ghost' }) {
+  const cls =
+    variant === 'solid'
+      ? 'group inline-flex min-h-12 items-center gap-3 rounded-full bg-[#f4f7f6] py-1.5 pl-5 pr-1.5 text-sm font-medium text-[#0a0d10] transition-colors hover:bg-white'
+      : 'group inline-flex min-h-12 items-center gap-3 rounded-full border border-white/25 py-1.5 pl-5 pr-1.5 text-sm font-medium text-slate-100 transition-colors hover:border-white/50';
+  const dot = (
+    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#75d6c2] text-[#0a0d10] transition-transform group-hover:translate-x-0.5">
+      {href ? <ArrowUpRight className="h-4 w-4" aria-hidden="true" /> : <ArrowRight className="h-4 w-4" aria-hidden="true" />}
     </span>
+  );
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer" className={cls}>{children}{dot}</a>
+  ) : (
+    <button type="button" onClick={onClick} className={cls}>{children}{dot}</button>
   );
 }
 
-const primaryBtn =
-  'inline-flex min-h-12 items-center gap-2 rounded-lg bg-teal-200 px-5 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200';
-const sectionWrap = 'mx-auto w-full max-w-[1320px] px-5 sm:px-8 lg:px-12';
+function CodeCard({ label, code }: { label: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="min-w-0 rounded-2xl border border-white/10 bg-[#0d1115]">
+      <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5">
+        <p className="text-xs font-medium text-slate-300">{label}</p>
+        <button
+          type="button"
+          onClick={() => { void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}
+          className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-slate-400 hover:bg-white/5 hover:text-slate-100"
+          aria-label={`Copy: ${label}`}
+        >
+          {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="overflow-x-auto px-4 py-4 font-mono text-[12.5px] leading-6 text-teal-50/90">{code}</pre>
+    </div>
+  );
+}
 
 export function LandingPage({ backendStatus, health, onRetry, onOpenConsole }: LandingPageProps) {
   const apiOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787';
   const contractHref = health?.contractId ? `${EXPLORER}/contract/${health.contractId}` : null;
+  const statusLabel =
+    backendStatus === 'checking' ? 'Connecting' : backendStatus === 'offline' ? 'Service offline' : health?.mode === 'testnet-live' ? 'Live on Stellar Testnet' : 'Sandbox mode';
 
   return (
-    <div className="landing-page min-h-dvh bg-[#0b0e12] text-slate-100">
-      <header className={`${sectionWrap} flex items-center justify-between gap-5 border-b border-white/[0.08] py-4`}>
-        <a href="/" className="inline-flex min-h-11 items-center gap-3" aria-label="PayPulse home">
-          <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-teal-200/20 bg-teal-200/[0.08] text-teal-200">
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2 12h4l2.5-6 4 12 3-8 2 2H22" />
-            </svg>
-          </span>
-          <span className="text-sm font-semibold tracking-tight">PayPulse</span>
-        </a>
-        <nav aria-label="Main navigation" className="flex items-center gap-5 sm:gap-8">
-          <a href="#problem" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-slate-100 sm:inline-flex">The problem</a>
-          <a href="#proof" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-slate-100 sm:inline-flex">Proof</a>
-          <button type="button" onClick={onOpenConsole} className={primaryBtn.replace('min-h-12', 'min-h-11')}>Try live demo</button>
-        </nav>
+    <div className="landing-page min-h-dvh bg-black text-slate-100">
+      <header className="sticky top-0 z-20 border-b border-white/[0.06] bg-black/70 backdrop-blur-md">
+        <div className={`${wrap} flex h-16 items-center justify-between gap-4`}>
+          <a href="/" className="inline-flex min-h-11 items-center gap-2.5" aria-label="PayPulse home">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#75d6c2] text-[#0a0d10]">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4.5 w-4.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 12h4l2.5-6 4 12 3-8 2 2H22" />
+              </svg>
+            </span>
+            <span className="text-[15px] font-semibold tracking-tight">PayPulse</span>
+          </a>
+          <nav aria-label="Main navigation" className="flex items-center gap-1 sm:gap-6">
+            <a href="#how" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-white md:inline-flex">How it works</a>
+            <a href="#build" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-white md:inline-flex">Build</a>
+            <a href="#proof" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-white md:inline-flex">Proof</a>
+            <a href={REPO} target="_blank" rel="noreferrer" className="hidden min-h-11 items-center text-sm text-slate-400 hover:text-white sm:inline-flex">GitHub</a>
+            <button type="button" onClick={onOpenConsole} className="ml-2 inline-flex min-h-10 items-center rounded-full bg-[#f4f7f6] px-4 text-sm font-medium text-[#0a0d10] hover:bg-white">
+              Try the demo
+            </button>
+          </nav>
+        </div>
       </header>
 
       <main>
         {/* Hero */}
-        <section className={`${sectionWrap} grid gap-12 pb-20 pt-12 sm:pt-16 lg:grid-cols-[1.1fr_0.9fr] lg:items-center lg:gap-16 lg:pb-28 lg:pt-20`}>
-          <div className="max-w-[700px]">
-            <div className="mb-7 flex flex-wrap items-center gap-x-3 gap-y-2 text-slate-400">
-              <StatusLine status={backendStatus} mode={health?.mode} />
-              <span className="text-xs text-slate-600">·</span>
-              <span className="text-xs">MPP payment channels on Stellar</span>
-            </div>
-            <h1 className="font-serif text-[clamp(2.8rem,6.4vw,5.6rem)] leading-[0.96] tracking-[-0.03em] text-[#eef3ee]">
-              AI agents buy tokens. Billing still expects a person with a card.
-            </h1>
-            <p className="mt-7 max-w-[580px] text-base leading-7 text-slate-300 sm:text-lg sm:leading-8">
-              PayPulse lets an agent pay an LLM provider per token from a capped Stellar payment channel. No account, no API key, no prepaid credits. The answer streams only while the agent keeps signing, and one transaction settles exactly what was delivered.
+        <section className="relative overflow-hidden">
+          <div className="absolute inset-x-0 bottom-0 h-[30%] md:inset-0 md:h-auto md:[mask-image:linear-gradient(to_right,transparent_38%,black_72%)]"><PulseField center={0.56} /></div>
+          <div className={`${wrap} relative flex min-h-[calc(100dvh-4rem)] flex-col justify-center py-20`}>
+            <p className="inline-flex items-center gap-2 text-sm text-slate-300">
+              <span className={`h-2 w-2 rounded-full ${backendStatus === 'online' ? 'bg-emerald-400' : backendStatus === 'checking' ? 'bg-amber-300' : 'bg-red-400'}`} aria-hidden="true" />
+              {statusLabel}
+              {backendStatus === 'offline' && (
+                <button type="button" onClick={onRetry} className="ml-2 inline-flex min-h-8 items-center gap-1.5 rounded-full border border-white/20 px-3 text-xs hover:bg-white/10">
+                  <RotateCw className="h-3 w-3" aria-hidden="true" /> Retry
+                </button>
+              )}
             </p>
-            <div className="mt-9 flex flex-wrap items-center gap-4">
-              <button type="button" onClick={onOpenConsole} className={primaryBtn}>Try live demo</button>
-              <a href="#problem" className="inline-flex min-h-12 items-center px-2 text-sm font-medium text-slate-400 hover:text-slate-100">Why this matters</a>
-            </div>
-          </div>
-
-          <aside className="mx-auto w-full max-w-[540px] lg:mr-0" aria-label="A real settlement receipt">
-            <div className="rounded-xl border border-white/[0.1] bg-[#11161c] p-6 sm:p-7">
-              <div className="flex items-start justify-between gap-4 border-b border-white/[0.1] pb-5">
-                <div>
-                  <p className="text-xs text-slate-400">Real Testnet receipt</p>
-                  <h2 className="mt-1 font-serif text-2xl tracking-tight">The model counted 115 tokens.</h2>
-                </div>
-                {backendStatus === 'offline' && (
-                  <button type="button" onClick={onRetry} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-white/20 px-3 text-xs text-slate-200 hover:bg-white/10">
-                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" /> Retry
-                  </button>
-                )}
-              </div>
-              <dl className="grid grid-cols-2 gap-5 border-b border-white/[0.1] py-5">
-                <div>
-                  <dt className="text-xs text-slate-400">Chunks the agent received</dt>
-                  <dd className="mt-2 font-mono-tabular text-3xl text-teal-100">18</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-400">Chunks it paid for</dt>
-                  <dd className="mt-2 font-mono-tabular text-3xl text-emerald-300">18</dd>
-                </div>
-              </dl>
-              <p className="py-5 text-sm leading-6 text-slate-300">
-                Most of the 115 were hidden reasoning the agent never saw. Its client refuses to sign for more than it received, so it paid 0.0018 XLM and got 0.4982 XLM back in the same transaction.
-              </p>
-              <div className="flex flex-wrap gap-3 border-t border-white/[0.1] pt-5 text-xs">
-                <a className="inline-flex items-center gap-1 text-teal-100 underline decoration-teal-200/40 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/caa592cf81966ae0c744a8732d746f828141ae3d426ec17ab50c77df32ffa10c`} target="_blank" rel="noreferrer">Open tx <ArrowUpRight className="h-3 w-3" aria-hidden="true" /></a>
-                <a className="inline-flex items-center gap-1 text-teal-100 underline decoration-teal-200/40 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/4af6882683488eeb4b8139c1a9ac8d4c6c3b1bea399048ce6694c9734b62c6ca`} target="_blank" rel="noreferrer">Settle tx <ArrowUpRight className="h-3 w-3" aria-hidden="true" /></a>
-              </div>
-            </div>
-          </aside>
-        </section>
-
-        {/* Problem, with sources */}
-        <section id="problem" className="border-y border-white/[0.08] bg-[#10151a]">
-          <div className={`${sectionWrap} py-16 sm:py-20 lg:py-24`}>
-            <h2 className="max-w-3xl font-serif text-4xl leading-[1.03] tracking-[-0.02em] sm:text-5xl">The buyers changed. The billing didn't.</h2>
-            <p className="mt-4 max-w-2xl text-sm leading-6 text-slate-400">Every figure links to its source.</p>
-            <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {EVIDENCE.map((e) => (
-                <li key={e.figure} className="flex flex-col rounded-xl border border-white/[0.08] bg-[#0d1217] p-5">
-                  <p className="font-mono-tabular text-3xl text-teal-100">{e.figure}</p>
-                  <p className="mt-3 text-sm font-semibold leading-5 text-slate-100">{e.label}</p>
-                  <p className="mt-2 flex-1 text-sm leading-6 text-slate-400">{e.detail}</p>
-                  <a href={e.href} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-1 text-xs text-slate-400 underline decoration-white/20 underline-offset-4 hover:text-slate-100">
-                    {e.source} <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-6 rounded-xl border border-amber-200/15 bg-amber-200/[0.04] p-5 text-sm leading-6 text-slate-300">
-              <span className="font-semibold text-amber-100">Reality check. </span>
-              On-chain agent payments are still early: x402 shows about 134M transactions but only about $19M of real volume, and TRM Labs puts the AI-agent share at 0.6–7.5%.{' '}
-              <a className="underline decoration-white/30 underline-offset-4 hover:text-white" href="https://www.chainalysis.com/blog/x402-agentic-payments-adoption/" target="_blank" rel="noreferrer">Chainalysis</a>
-              {' · '}
-              <a className="underline decoration-white/30 underline-offset-4 hover:text-white" href="https://www.qatom.ai/learn/x402-in-2026" target="_blank" rel="noreferrer">x402 in 2026</a>.
-              PayPulse is a bet that agents keep becoming the main buyers of tokens, not proof that they already pay on-chain.
+            <h1 className={`${display} mt-6 max-w-[11ch] text-[clamp(3.4rem,9vw,7.5rem)] leading-[0.95] tracking-[-0.02em] text-white`}>
+              Pay for AI by the word.
+            </h1>
+            <p className="mt-7 max-w-[34rem] text-lg leading-8 text-slate-300">
+              Agents pay for each answer as it streams, from a capped Stellar payment channel. Stop anytime. Pay only for what arrived.
+            </p>
+            <div className="mt-10 flex flex-wrap items-center gap-3">
+              <PillButton onClick={onOpenConsole}>Try the live demo</PillButton>
+              <PillButton href={REPO} variant="ghost">View on GitHub</PillButton>
             </div>
           </div>
         </section>
 
-        {/* Who it's for */}
-        <section className={`${sectionWrap} grid gap-6 py-16 sm:py-20 lg:grid-cols-2 lg:py-24`}>
-          <div className="rounded-xl border border-white/[0.08] p-6">
-            <p className="text-xs text-teal-100/70">For inference providers</p>
-            <h3 className="mt-2 font-serif text-2xl">Sell to agents without accounts or chargebacks.</h3>
-            <p className="mt-3 text-sm leading-6 text-slate-400">78% of OpenRouter tokens now run on open-weight models served by many small providers. PayPulse gives them an OpenAI-compatible endpoint that returns HTTP 402 until a channel is open, and pays them per token in one settlement.</p>
-          </div>
-          <div className="rounded-xl border border-white/[0.08] p-6">
-            <p className="text-xs text-teal-100/70">For agent builders</p>
-            <h3 className="mt-2 font-serif text-2xl">A hard cap your agent cannot exceed.</h3>
-            <p className="mt-3 text-sm leading-6 text-slate-400">The deposit is the ceiling. The client counts what it received and refuses to sign for more, checks every transaction before signing, and can stop mid-sentence. Unused money comes back in the same transaction, and it never expires.</p>
-          </div>
+        {/* Stats */}
+        <section className="border-y border-white/[0.08]">
+          <dl className={`${wrap} grid grid-cols-2 lg:grid-cols-4`}>
+            {STATS.map((s, i) => (
+              <div key={s.label} className={`py-10 pr-6 ${i % 2 === 1 ? 'pl-6 border-l border-white/[0.08]' : ''} ${i >= 2 ? 'border-t border-white/[0.08] lg:border-t-0' : ''} ${i === 2 ? 'lg:border-l lg:pl-6' : ''} ${i === 3 ? '' : ''}`}>
+                <dt className="sr-only">{s.label}</dt>
+                <dd className={`${display} text-6xl leading-none text-white`}>{s.value}</dd>
+                <dd className="mt-3 max-w-[15rem] text-sm leading-6 text-slate-400">{s.label}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+
+        {/* Problem */}
+        <section className={`${wrap} py-24 sm:py-32`}>
+          <h2 className={`${display} max-w-[16ch] text-[clamp(2.6rem,5.5vw,4.5rem)] leading-[1.02] tracking-[-0.01em]`}>
+            Agents became the buyers. Billing never changed.
+          </h2>
+          <p className="mt-6 max-w-[36rem] text-lg leading-8 text-slate-400">
+            To buy one answer, an agent still needs an account, a card and credits paid upfront.
+          </p>
+          <ul className="mt-14 grid gap-px overflow-hidden rounded-2xl border border-white/10 bg-white/10 md:grid-cols-3">
+            {PROBLEMS.map((p) => (
+              <li key={p.figure} className="flex flex-col bg-black p-7 sm:p-8">
+                <p className={`${display} text-6xl leading-none text-[#75d6c2]`}>{p.figure}</p>
+                <p className="mt-5 flex-1 text-base leading-7 text-slate-200">{p.line}</p>
+                <a href={p.href} target="_blank" rel="noreferrer" className="mt-6 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-200">
+                  {p.source} <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </li>
+            ))}
+          </ul>
         </section>
 
         {/* How it works */}
-        <section className="border-y border-white/[0.08] bg-[#10151a]">
-          <div className={`${sectionWrap} grid gap-8 py-16 sm:py-20 lg:grid-cols-[0.6fr_1.4fr] lg:gap-16 lg:py-24`}>
-            <h2 className="max-w-sm font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">One channel, one stream, one settlement.</h2>
-            <ol className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
-              {[
-                ['Lock a cap', "The agent opens a Stellar payment channel: Stellar's reference one-way-channel (MPP channel mode) or the shared PayPulse contract. Its client checks the transaction before signing."],
-                ['Pay while it streams', 'Every 5 chunks the stream pauses until the client signs a commitment for what it actually received. No signature, no more tokens.'],
-                ['Settle once', 'The provider redeems the latest commitment in one transaction: paid for what was delivered, the rest refunded.'],
-              ].map(([title, body], i) => (
-                <li key={title} className="grid gap-3 py-5 sm:grid-cols-[64px_1fr_1.2fr] sm:items-start sm:gap-5 sm:py-6">
-                  <span className="font-mono-tabular text-xs text-teal-100/70">0{i + 1}</span>
-                  <h3 className="text-sm font-semibold">{title}</h3>
-                  <p className="text-sm leading-6 text-slate-400">{body}</p>
+        <section id="how" className="scroll-mt-16 border-t border-white/[0.08] bg-[#050708]">
+          <div className={`${wrap} py-24 sm:py-32`}>
+            <p className="text-sm text-[#75d6c2]">How it works</p>
+            <h2 className={`${display} mt-3 max-w-[18ch] text-[clamp(2.6rem,5.5vw,4.5rem)] leading-[1.02]`}>
+              Like a taxi meter, settled on Stellar.
+            </h2>
+            <ol className="mt-16 grid gap-10 md:grid-cols-3 md:gap-8">
+              {STEPS.map((s, i) => (
+                <li key={s.title} className="border-t border-white/15 pt-6">
+                  <span className="font-mono-tabular text-sm text-[#75d6c2]">0{i + 1}</span>
+                  <h3 className="mt-4 text-xl font-semibold tracking-tight text-white">{s.title}</h3>
+                  <p className="mt-3 text-base leading-7 text-slate-400">{s.body}</p>
                 </li>
               ))}
             </ol>
           </div>
         </section>
 
-        {/* Agent drop-ins (commands point at the server hosting this page) */}
-        <section id="agents" className={`${sectionWrap} grid gap-8 py-16 sm:py-20 lg:grid-cols-[0.8fr_1.2fr] lg:gap-16 lg:py-24`}>
-          <div>
-            <h2 className="max-w-md font-serif text-4xl leading-[1.02] tracking-[-0.02em] sm:text-5xl">Both sides of the sale, one command each.</h2>
-            <p className="mt-5 max-w-md text-sm leading-6 text-slate-400">
-              Sellers put any OpenAI-compatible model server behind per-token billing, even a laptop running Ollama. Agents buy through an MCP tool or a local OpenAI endpoint, with no code changes. Keys stay on each side's machine.
-            </p>
-            <p className="mt-4 max-w-md text-sm leading-6 text-slate-400">
-              Spend limits: the per-call cap is the channel deposit, which the contract enforces. The session budget is set in env, outside the model, so a prompt can't raise it.
-            </p>
-          </div>
-          <div className="min-w-0 space-y-4">
-            {[
-              ['Sell: any model server, here Ollama on a laptop', 'npm run sell -- --model qwen3.5:4b --reasoning none --price-xlm 0.0002'],
-              ['Buy via MCP: Claude Code, Claude Desktop, Cursor', `claude mcp add paypulse -e PAYPULSE_API_URL=${apiOrigin} \\\n  -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -- npx --prefix backend tsx cli/paypulse-mcp.ts`],
-              ['Buy via the OpenAI SDK or any OpenAI-compatible client', `PAYPULSE_API_URL=${apiOrigin} npx --prefix backend tsx cli/paypulse-proxy.ts\n\nnew OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' })`],
-            ].map(([label, code]) => (
-              <div key={label} className="rounded-xl border border-white/[0.08] bg-[#0b0f13]">
-                <p className="border-b border-white/[0.08] px-4 py-2.5 text-xs font-medium text-slate-300">{label}</p>
-                <pre className="overflow-x-auto px-4 py-3 font-mono text-[12px] leading-5 text-teal-50/90">{code}</pre>
-              </div>
-            ))}
-            <p className="text-xs leading-5 text-slate-500">
-              Verified live on Testnet: an unmodified <code className="font-mono">openai</code> SDK agent bought an answer from a laptop running Ollama, and one transaction{' '}
-              <a className="text-teal-100 underline decoration-teal-100/30 underline-offset-4" href="https://stellar.expert/explorer/testnet/tx/5bf3162967555b478d06fd66acfd685b4abb40ed15dfa56603a9156f701788c8" target="_blank" rel="noreferrer">paid the seller</a>.
-            </p>
+        {/* Build */}
+        <section id="build" className={`${wrap} scroll-mt-16 py-24 sm:py-32`}>
+          <div className="grid gap-12 lg:grid-cols-[0.85fr_1.15fr] lg:gap-16">
+            <div>
+              <p className="text-sm text-[#75d6c2]">Build with it</p>
+              <h2 className={`${display} mt-3 text-[clamp(2.6rem,5.5vw,4.5rem)] leading-[1.02]`}>No new code on either side.</h2>
+              <p className="mt-6 max-w-[30rem] text-lg leading-8 text-slate-400">
+                Agents buy through an MCP tool or any OpenAI SDK. Anyone with a model sells with one command, even from a laptop.
+              </p>
+              <p className="mt-6 max-w-[30rem] text-sm leading-6 text-slate-500">
+                Keys stay on each side's machine. Spend caps live outside the model, so a prompt can't raise them.
+              </p>
+            </div>
+            <div className="min-w-0 space-y-4">
+              <CodeCard label="Buy from an agent: MCP tool" code={`claude mcp add paypulse \\\n  -e PAYPULSE_API_URL=${apiOrigin} \\\n  -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 \\\n  -- npx --prefix backend tsx cli/paypulse-mcp.ts`} />
+              <CodeCard label="Buy from any OpenAI SDK" code={`new OpenAI({ baseURL: 'http://127.0.0.1:8788/v1', apiKey: 'unused' })`} />
+              <CodeCard label="Sell any model, here Ollama on a laptop" code="npm run sell -- --model qwen3.5:4b --price-xlm 0.0002" />
+            </div>
           </div>
         </section>
 
         {/* Proof */}
-        <section id="proof" className={`${sectionWrap} py-16 sm:py-20 lg:py-24`}>
-          <h2 className="font-serif text-4xl tracking-[-0.02em] sm:text-5xl">Running on Stellar Testnet, with a real model.</h2>
-          <div className="mt-8 overflow-x-auto rounded-xl border border-white/[0.08]">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="text-xs text-slate-400">
-                <tr className="border-b border-white/[0.08]">
-                  <th className="px-4 py-3 font-medium">Run</th>
-                  <th className="px-4 py-3 font-medium">Paid</th>
-                  <th className="px-4 py-3 font-medium">Refunded</th>
-                  <th className="px-4 py-3 font-medium">Transactions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {RUNS.map((r) => (
-                  <tr key={r.open} className="border-b border-white/[0.05] last:border-0">
-                    <td className="px-4 py-3 text-slate-200">{r.label}</td>
-                    <td className="px-4 py-3 font-mono-tabular text-teal-100">{r.paid}</td>
-                    <td className="px-4 py-3 font-mono-tabular text-emerald-300">{r.refunded}</td>
-                    <td className="px-4 py-3 text-xs">
-                      <a className="text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/${r.open}`} target="_blank" rel="noreferrer">open</a>
-                      {' · '}
-                      <a className="text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/${r.settle}`} target="_blank" rel="noreferrer">settle</a>
-                    </td>
+        <section id="proof" className="scroll-mt-16 border-t border-white/[0.08] bg-[#050708]">
+          <div className={`${wrap} py-24 sm:py-32`}>
+            <p className="text-sm text-[#75d6c2]">Proof</p>
+            <h2 className={`${display} mt-3 max-w-[18ch] text-[clamp(2.6rem,5.5vw,4.5rem)] leading-[1.02]`}>Real answers, real settlements.</h2>
+            <p className="mt-6 max-w-[34rem] text-lg leading-8 text-slate-400">Every run below streamed a real model on Stellar Testnet and settled in one transaction.</p>
+            <div className="mt-12 overflow-x-auto rounded-2xl border border-white/10">
+              <table className="w-full min-w-[600px] text-left text-sm">
+                <thead className="text-xs text-slate-500">
+                  <tr className="border-b border-white/10">
+                    <th className="px-5 py-4 font-medium">Run</th>
+                    <th className="px-5 py-4 font-medium">Paid</th>
+                    <th className="px-5 py-4 font-medium">Sent back</th>
+                    <th className="px-5 py-4 font-medium">On the explorer</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="mt-10 flex flex-wrap items-center justify-between gap-6">
-            <p className="max-w-xl text-sm leading-6 text-slate-400">
+                </thead>
+                <tbody>
+                  {RUNS.map((r) => (
+                    <tr key={r.open} className="border-b border-white/[0.06] last:border-0">
+                      <td className="px-5 py-4 text-slate-200">{r.label}</td>
+                      <td className="px-5 py-4 font-mono-tabular text-white">{r.paid}</td>
+                      <td className="px-5 py-4 font-mono-tabular text-[#75d6c2]">{r.back}</td>
+                      <td className="px-5 py-4 text-xs">
+                        <a className="text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/${r.open}`} target="_blank" rel="noreferrer">open</a>
+                        {' · '}
+                        <a className="text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={`${EXPLORER}/tx/${r.settle}`} target="_blank" rel="noreferrer">settle</a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-6 text-sm text-slate-500">
               Contract{' '}
               {contractHref ? (
-                <a className="font-mono-tabular text-teal-100 underline decoration-teal-200/40 underline-offset-4" href={contractHref} target="_blank" rel="noreferrer">{truncateMiddle(health?.contractId ?? '', 6, 4)}</a>
-              ) : 'loading…'}
-              {' '}· MPP factory{' '}
-              <a className="font-mono-tabular text-teal-100 underline decoration-teal-200/40 underline-offset-4" href={`${EXPLORER}/contract/CDU6FQNPABNAAFKYZNZVRVNTWUOIDQXW52DN4LOMDOP3K62P3OSGXPX4`} target="_blank" rel="noreferrer">CDU6FQ…PX4</a>
-              . Testnet only, not audited.
+                <a className="font-mono-tabular text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={contractHref} target="_blank" rel="noreferrer">{truncateMiddle(health?.contractId ?? '', 6, 4)}</a>
+              ) : 'loading'}
+              {' · '}MPP factory{' '}
+              <a className="font-mono-tabular text-slate-300 underline decoration-white/20 underline-offset-4 hover:text-white" href={`${EXPLORER}/contract/CDU6FQNPABNAAFKYZNZVRVNTWUOIDQXW52DN4LOMDOP3K62P3OSGXPX4`} target="_blank" rel="noreferrer">CDU6FQ…PX4</a>
+              {' · '}Testnet only, not audited.
             </p>
-            <button type="button" onClick={onOpenConsole} className={primaryBtn}>Run it yourself</button>
+          </div>
+        </section>
+
+        {/* Closing call to action */}
+        <section className="relative overflow-hidden border-t border-white/[0.08]">
+          <div className="absolute inset-0 opacity-50 [mask-image:radial-gradient(ellipse_at_center,transparent_25%,black_75%)]"><PulseField center={0.5} /></div>
+          <div className={`${wrap} relative flex flex-col items-center py-28 text-center sm:py-36`}>
+            <h2 className={`${display} max-w-[14ch] text-[clamp(2.8rem,6vw,5rem)] leading-[1.0]`}>Watch it pay by the word.</h2>
+            <p className="mt-5 max-w-[28rem] text-lg leading-8 text-slate-300">No wallet needed. We fund a Testnet account for you.</p>
+            <div className="mt-10"><PillButton onClick={onOpenConsole}>Start a live stream</PillButton></div>
           </div>
         </section>
       </main>
 
       <footer className="border-t border-white/[0.08]">
-        <div className={`${sectionWrap} flex flex-col gap-3 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between`}>
-          <span>PayPulse · Built on Stellar for Stellar Hacks: Full Orbit</span>
-          <span>Client-held keys · Per-token billing · One-transaction settlement</span>
+        <div className={`${wrap} flex flex-col gap-3 py-8 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between`}>
+          <span>PayPulse · Built on Stellar</span>
+          <span className="flex gap-5">
+            <a className="hover:text-slate-200" href={REPO} target="_blank" rel="noreferrer">GitHub</a>
+            <a className="hover:text-slate-200" href={`${REPO}/blob/main/LICENSE`} target="_blank" rel="noreferrer">MIT license</a>
+          </span>
         </div>
       </footer>
     </div>
