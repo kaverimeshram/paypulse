@@ -547,12 +547,12 @@ export function App() {
     backendStatus !== 'online'
       ? 'Connecting to the PayPulse metering service…'
       : !channel
-        ? 'Pick XLM (1-click free Testnet) or USDC, set a small spending cap, and stream.'
+        ? 'Set a cap, ask a question, press Start. XLM is free on Testnet; we fund it for you.'
         : isStreaming
-          ? 'Streaming live — hit Stop anytime to freeze spending.'
+          ? 'Streaming. Press Stop anytime and spending freezes.'
           : status === 'settled'
-            ? 'Done — exact amount paid and unspent balance returned in one transaction.'
-            : 'Click below to pay for what was delivered and refund the rest.';
+            ? 'Settled. You paid for what arrived, and the rest came back in one transaction.'
+            : 'Settle to pay for what arrived and get the rest back.';
 
   return (
     <>
@@ -565,7 +565,7 @@ export function App() {
           onOpenConsole={() => navigate('/console')}
         />
       ) : (
-        <div className="flex min-h-dvh flex-col bg-[#0b0e12] text-slate-100">
+        <div className="flex min-h-dvh flex-col bg-black text-slate-100">
           <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
             {announcement}
           </div>
@@ -587,18 +587,18 @@ export function App() {
             onOpenOverview={() => navigate('/')}
           />
 
-          <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
-            <section className="border-b border-white/[0.08] pb-5" aria-labelledby="console-title">
+          <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10">
+            <section className="pb-2" aria-labelledby="console-title">
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <h1 id="console-title" className="font-serif text-3xl tracking-tight text-slate-100 sm:text-4xl">
-                    Pay AI per word, stop anytime
+                  <h1 id="console-title" className="font-['Instrument_Serif'] font-normal text-4xl leading-[1.02] tracking-[-0.01em] text-white sm:text-5xl">
+                    Pay as the words arrive.
                   </h1>
-                  <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">{flowHint}</p>
+                  <p className="mt-3 max-w-2xl text-base leading-7 text-slate-400">{flowHint}</p>
                 </div>
               </div>
 
-              <ol aria-label="Payment flow progress" className="mt-5 grid grid-cols-3 border-y border-white/[0.08]">
+              <ol aria-label="Payment flow progress" className="mt-6 grid grid-cols-3 border-b border-white/[0.08]">
                 {['Set cap', 'Stream & meter', 'Settle & refund'].map((label, index) => {
                   const step = index + 1;
                   const complete = step < activeStep || status === 'settled';
@@ -622,7 +622,7 @@ export function App() {
             {backendStatus !== 'online' && (
               <div
                 role={backendStatus === 'offline' ? 'alert' : 'status'}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-4 py-3 text-sm text-amber-100"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] px-4 py-3 text-sm text-amber-100"
               >
                 <span>
                   {backendStatus === 'checking'
@@ -633,7 +633,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => void loadMeta()}
-                    className="min-h-10 rounded-md border border-amber-300/30 px-3 text-xs font-semibold text-amber-100 hover:bg-amber-200/10"
+                    className="min-h-10 rounded-full border border-amber-300/30 px-4 text-xs font-semibold text-amber-100 hover:bg-amber-200/10"
                   >
                     Check again
                   </button>
@@ -701,7 +701,7 @@ export function App() {
             )}
           </main>
 
-          <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-white/[0.07] px-4 py-4 text-[11px] text-slate-600 sm:px-6">
+          <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-white/[0.07] px-4 py-4 text-xs text-slate-600 sm:px-6">
             <button
               type="button"
               onClick={() => navigate('/')}

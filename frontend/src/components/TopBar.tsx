@@ -46,12 +46,12 @@ export function TopBar({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0b0e12]/95">
+    <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-black/75 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <button type="button" onClick={onOpenOverview} className="flex min-h-11 items-center gap-2.5 text-left">
-              <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-teal-200/20 bg-teal-200/[0.08]">
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 text-teal-200" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#75d6c2]">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4.5 w-4.5 text-[#0a0d10]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M2 12h4l2.5-6 4 12 3-8 2 2H22" />
               </svg>
             </span>
@@ -61,7 +61,7 @@ export function TopBar({
           </button>
 
           <span
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.035] px-2.5 py-2 text-[11px] font-medium text-slate-300"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.035] px-3 py-1.5 text-xs font-medium text-slate-300"
           >
             {backendStatus === 'online' ? <Radio className="h-3 w-3 text-teal-200" aria-hidden="true" /> : <ShieldCheck className="h-3 w-3 text-amber-400" aria-hidden="true" />}
             <span>
@@ -74,7 +74,7 @@ export function TopBar({
               href={`https://stellar.expert/explorer/${networkSlug}/contract/${contractId}`}
               target="_blank"
               rel="noreferrer"
-              className="hidden min-h-10 items-center gap-2 rounded-md border border-white/10 px-2.5 font-mono-tabular text-xs text-slate-400 transition-colors hover:border-teal-200/30 hover:text-teal-100 md:inline-flex"
+              className="hidden min-h-10 items-center gap-2 rounded-full border border-white/10 px-3 font-mono-tabular text-xs text-slate-400 transition-colors hover:border-teal-200/30 hover:text-teal-100 md:inline-flex"
               title={`View Soroban contract ${contractId}`}
             >
               <span>{truncateMiddle(contractId, 6, 4)}</span>
@@ -84,7 +84,7 @@ export function TopBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Channel protocol" className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/20 p-1">
+          <div role="group" aria-label="Channel protocol" className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.03] p-1">
             {(
               [
                 ['paypulse', 'PayPulse contract', 'One shared PayPulse channel contract'],
@@ -100,7 +100,7 @@ export function TopBar({
                   disabled={assetDisabled}
                   aria-pressed={active}
                   onClick={() => onSelectProtocol(value)}
-                  className={`inline-flex min-h-10 items-center rounded-md border px-3 text-xs font-medium transition-colors ${active ? 'border-teal-300/35 bg-teal-300/10 text-teal-100' : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'} disabled:cursor-not-allowed disabled:opacity-60`}
+                  className={`inline-flex min-h-9 items-center rounded-full border px-3.5 text-xs font-medium transition-colors ${active ? 'border-transparent bg-[#f4f7f6] text-[#0a0d10]' : 'border-transparent text-slate-400 hover:bg-white/[0.06] hover:text-slate-100'} disabled:cursor-not-allowed disabled:opacity-60`}
                 >
                   {label}
                 </button>
@@ -108,7 +108,7 @@ export function TopBar({
             })}
           </div>
           {assets.length > 0 && (
-            <div role="group" aria-label="Settlement asset" className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/20 p-1">
+            <div role="group" aria-label="Settlement asset" className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.03] p-1">
               {assets.map((asset) => {
                 const active = selectedAsset === asset.symbol;
                 return (
@@ -118,7 +118,7 @@ export function TopBar({
                     disabled={assetDisabled}
                     aria-pressed={active}
                     onClick={() => onSelectAsset(asset.symbol)}
-                    className={`inline-flex min-h-10 items-center rounded-md border px-3 text-xs font-medium transition-colors ${active ? 'border-teal-300/35 bg-teal-300/10 text-teal-100' : 'border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'} disabled:cursor-not-allowed disabled:opacity-60`}
+                    className={`inline-flex min-h-9 items-center rounded-full border px-3.5 text-xs font-medium transition-colors ${active ? 'border-transparent bg-[#f4f7f6] text-[#0a0d10]' : 'border-transparent text-slate-400 hover:bg-white/[0.06] hover:text-slate-100'} disabled:cursor-not-allowed disabled:opacity-60`}
                   >
                     {asset.symbol}
                   </button>
@@ -132,7 +132,7 @@ export function TopBar({
             onClick={handleCopy}
             disabled={!walletAddress}
             aria-label={walletAddress ? `Copy ${walletRole} ${walletAddress}` : 'Wallet address will appear when the service is ready'}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-70"
+            className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/10 bg-white/[0.035] px-3.5 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-70"
           >
             <Wallet className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <span className="hidden font-mono-tabular text-slate-500 sm:inline">{walletRole}</span>

@@ -62,30 +62,30 @@ export function MeteringPanel({
   return (
     <aside
       aria-label="Live meter and client-signed micro-voucher audit feed"
-      className="flex flex-col gap-5 rounded-xl border border-white/[0.09] bg-[#11161c] p-4 sm:p-5"
+      className="flex flex-col gap-5 rounded-2xl border border-white/10 bg-[#0a0d10] p-5 sm:p-6"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-slate-100">Payment meter</h2>
+          <h2 className="font-['Instrument_Serif'] font-normal text-2xl leading-none text-white">Payment meter</h2>
           {channel?.nonCustodial && (
-            <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
+            <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-200">
               Non-custodial
             </span>
           )}
         </div>
         {channel && (
-          <span className="font-mono-tabular rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-400">
+          <span className="font-mono-tabular rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-slate-400">
             ID #{channel.onChainChannelId}
           </span>
         )}
       </div>
 
       {/* Live odometer */}
-      <div className="relative overflow-hidden rounded-lg border border-white/[0.08] bg-[#0c1015] p-4">
-        <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+      <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-black/50 p-4">
+        <div className="flex items-center justify-between text-xs font-medium text-slate-400">
           <span>Metered spend</span>
-          <span className="font-mono-tabular rounded bg-white/[0.045] px-1.5 py-0.5 text-[10px] text-slate-400">
+          <span className="font-mono-tabular rounded bg-white/[0.045] px-1.5 py-0.5 text-[11px] text-slate-400">
             {pricePerToken > 0
               ? `~${formatMoney(pricePerToken, currencySign, 5, asset)} / chunk`
               : 'Rate unavailable'}
@@ -93,15 +93,15 @@ export function MeteringPanel({
         </div>
 
         <div className="mt-2 flex items-baseline justify-between gap-3">
-          <div className="font-mono-tabular text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+          <div className="font-mono-tabular text-4xl font-semibold tracking-tight text-white sm:text-5xl">
             {formatMoney(spentAmount, currencySign, 6)}
           </div>
-          <span className="rounded-md border border-white/10 px-2.5 py-1 text-xs font-medium text-teal-100">
+          <span className="rounded-full border border-white/10 px-3 py-1 text-xs font-medium text-teal-100">
             {asset}
           </span>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5 text-[11px] text-slate-500">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5 text-xs text-slate-500">
           <span>
             Signed vouchers:{' '}
             <strong className="font-mono-tabular text-emerald-300">{vouchers.length}</strong>
@@ -122,7 +122,7 @@ export function MeteringPanel({
       </div>
 
       {/* Remaining Float Bar */}
-      <div className="space-y-2 rounded-lg border border-white/[0.08] bg-[#0c1015] p-3.5">
+      <div className="space-y-2 rounded-xl border border-white/[0.08] bg-black/50 p-3.5">
         <div className="flex items-center justify-between gap-2">
           <label htmlFor="remaining-float-bar" className="text-xs font-medium text-slate-300">
             Budget remaining
@@ -140,7 +140,7 @@ export function MeteringPanel({
           data-level={floatLevel}
         />
 
-        <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+        <div className="flex items-center justify-between text-xs font-mono-tabular">
           <span className="text-emerald-300">
             {formatMoney(remainingAmount, currencySign, 6, asset)} left to refund
           </span>
@@ -151,7 +151,7 @@ export function MeteringPanel({
       </div>
 
       {/* Rolling Signed Micro-Voucher Audit Feed */}
-      <div className="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-lg border border-white/[0.08] bg-[#0c1015]">
+      <div className="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-black/50">
         <div className="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-3.5 w-3.5 text-teal-200" aria-hidden="true" />
@@ -159,7 +159,7 @@ export function MeteringPanel({
               Signed vouchers
             </h3>
           </div>
-          <span className="font-mono-tabular text-[11px] text-slate-400">
+          <span className="font-mono-tabular text-xs text-slate-400">
             Nonce #{latestNonce}
           </span>
         </div>
@@ -180,7 +180,7 @@ export function MeteringPanel({
                   <li
                     key={voucher.nonce}
                     className={[
-                      'voucher-enter rounded-md border p-2.5 transition-colors',
+                      'voucher-enter rounded-lg border p-3 transition-colors',
                       isLatest
                         ? 'border-teal-200/25 bg-teal-200/[0.04]'
                         : 'border-white/[0.07] bg-white/[0.015]',
@@ -189,28 +189,28 @@ export function MeteringPanel({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono-tabular rounded bg-teal-200/[0.08] px-1.5 py-0.5 text-[11px] font-semibold text-teal-100">
+                          <span className="font-mono-tabular rounded bg-teal-200/[0.08] px-1.5 py-0.5 text-xs font-semibold text-teal-100">
                             #{voucher.nonce}
                           </span>
                           <span className="font-mono-tabular text-xs font-semibold text-white">
                             {formatMoney(voucher.cumulativeCost, currencySign, 6, voucher.asset)}
                           </span>
-                          <span className="text-[10px] text-slate-400">
+                          <span className="text-[11px] text-slate-400">
                             @{voucher.tokenCount} ch (+{voucher.deltaTokens})
                           </span>
                           {isLatest && (
-                            <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-emerald-300 uppercase">
+                            <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300 uppercase">
                               Latest
                             </span>
                           )}
                         </div>
-                        <div className="mt-1 font-mono-tabular text-[10px] text-slate-500">
+                        <div className="mt-1 font-mono-tabular text-[11px] text-slate-500">
                           sig: {truncateMiddle(voucher.signatureHex, 14, 10)}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-1">
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
                           <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                           <span>{voucher.signer === 'client' ? 'Client Ed25519' : 'Ed25519'}</span>
                         </span>
@@ -233,13 +233,13 @@ export function MeteringPanel({
                     </div>
 
                     {expanded && (
-                      <div className="mt-2.5 space-y-1.5 border-t border-slate-800 pt-2 font-mono-tabular text-[10px] text-slate-400">
+                      <div className="mt-2.5 space-y-1.5 border-t border-slate-800 pt-2 font-mono-tabular text-[11px] text-slate-400">
                         <div>
                           <span className="text-slate-500">Amount (stroops):</span>{' '}
                           <span className="text-slate-200">{voucher.amountStroops}</span>
                         </div>
                         <div className="break-all">
-                          <span className="text-slate-500">Payload (75B):</span>{' '}
+                          <span className="text-slate-500">Payload ({voucher.messageHex.length / 2} bytes):</span>{' '}
                           <span className="text-teal-100/90">{voucher.messageHex}</span>
                         </div>
                         <div className="break-all">
@@ -250,7 +250,7 @@ export function MeteringPanel({
                           <button
                             type="button"
                             onClick={() => handleReverify(voucher)}
-                            className="inline-flex min-h-10 items-center gap-1 rounded-md border border-white/10 bg-slate-900 px-2 py-1 text-[10px] font-medium text-teal-100 hover:border-teal-200/40"
+                            className="inline-flex min-h-10 items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-teal-100 hover:border-teal-200/40"
                           >
                             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                             <span>
@@ -287,7 +287,7 @@ export function MeteringPanel({
         type="button"
         disabled={!canSettle || isSettling}
         onClick={onSettle}
-        className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-teal-200 px-4 py-2.5 text-sm font-semibold text-[#0b1513] transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:bg-white/[0.04] disabled:text-slate-600"
+        className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#75d6c2] px-5 py-2.5 text-sm font-semibold text-[#0a0d10] transition-colors hover:bg-[#8fe3d2] disabled:cursor-not-allowed disabled:bg-white/[0.04] disabled:text-slate-600"
       >
         <Layers className="h-4 w-4" aria-hidden="true" />
         <span>
