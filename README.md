@@ -8,7 +8,7 @@
 
 Today an agent has to pay for AI the way a person does: an account, a card, and prepaid credits that expire. PayPulse replaces that with a Soroban payment channel. The agent locks a small deposit, signs a running total as the words arrive, and the stream pauses the moment it stops signing. One transaction pays the provider for exactly what was delivered and refunds the rest.
 
-**[Live demo on Testnet →](https://paypulse-production-46fd308a.up.railway.app)** Open console → Start Stream. No wallet needed: a Testnet account is created and funded for you, or connect Freighter.
+**[Live demo on Testnet →](https://paypulse-ai.up.railway.app)** Open console → Start Stream. No wallet needed: a Testnet account is created and funded for you, or connect Freighter.
 
 ![The PayPulse console mid-stream: the answer on the left, the metered spend and the buyer-signed commitments on the right](docs/images/console-streaming.png)
 
@@ -166,14 +166,14 @@ Spend limits, and where each one is enforced:
 
 ```bash
 claude mcp add paypulse \
-  -e PAYPULSE_API_URL=https://paypulse-production-46fd308a.up.railway.app -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -e PAYPULSE_SESSION_BUDGET=1 \
+  -e PAYPULSE_API_URL=https://paypulse-ai.up.railway.app -e PAYPULSE_MAX_SPEND_PER_CALL=0.3 -e PAYPULSE_SESSION_BUDGET=1 \
   -- npx --prefix /path/to/paypulse/backend tsx /path/to/paypulse/cli/paypulse-mcp.ts
 ```
 
 **OpenAI-compatible proxy** for the OpenAI SDK or any client that takes a `baseURL`. Each request opens a capped channel, streams and settles. The response carries a `paypulse` field with the amounts paid and refunded and the explorer links.
 
 ```bash
-PAYPULSE_API_URL=https://paypulse-production-46fd308a.up.railway.app PAYPULSE_PROTOCOL=mpp PAYPULSE_MAX_SPEND_PER_CALL=0.2 \
+PAYPULSE_API_URL=https://paypulse-ai.up.railway.app PAYPULSE_PROTOCOL=mpp PAYPULSE_MAX_SPEND_PER_CALL=0.2 \
   npx --prefix backend tsx cli/paypulse-proxy.ts   # http://127.0.0.1:8788/v1
 ```
 
